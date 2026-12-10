@@ -93,7 +93,7 @@ Interpret intent → compile to swamp workflows or behavior methods → measure 
 - **swamp on Alpine** needs real glibc beside musl: Debian `libc6` + `libgcc-s1` in `/usr/lib/x86_64-linux-gnu`, `/lib64/ld-linux-x86-64.so.2` → it (`local-models/.../lib/swamp_host.ts`). gcompat lacks `__res_init`; sgerrand segfaults.
 - **Disk installs inherit PXE NFS** (`/home`, `/var/lib/docker` from TrueNAS) unless `pxePersistence: detach` — swamp's SQLite on NFS blocks in D-state.
 - **Skipped `forEach` iterations carry no model** in step records — resolve by step name (`collect-<behavior>`).
-- `swamp/models`, `swamp/workflows`, `swamp/extensions` are gitignored views; definitions persist through the datastore. Generic `@keeb/*` extensions load from `~/git/swamp-extensions/*` (see `.swamp-sources.yaml`); project models are `swamp/local-models` (`@keeb/proxmox-manager`).
+- Definitions are tracked in git: `swamp/models` (behaviors), `swamp/workflows` + `swamp/extensions/workflows` (workflows), `swamp/vaults` (config only), `swamp/grants`. Secrets stay in the vault under the ignored `swamp/.swamp/`. Generic `@keeb/*` extensions load from `~/git/swamp-extensions/*` (see `.swamp-sources.yaml`); project models are `swamp/local-models` (`@keeb/proxmox-manager`).
 - The swamp version string `20260206…-sha.` is a dev-build artifact and always current.
 
 ## Reference

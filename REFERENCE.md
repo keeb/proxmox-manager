@@ -27,7 +27,7 @@ lookup table. Runtime values come from `swamp data get`; model definitions from
 
 ## Workflows
 
-~42 total: ~21 local (tracked in git), ~21 from `@keeb/*` extensions sourced from `~/git/swamp-extensions/*` (wired in `swamp/.swamp-sources.yaml`, gitignored).
+69 total, all tracked in git: `swamp/workflows/` and `swamp/extensions/workflows/` (the tailnet admin workflows come from the pulled `@john/tailscale` extension).
 
 ### Production (used by Discord bot)
 
