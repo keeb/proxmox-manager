@@ -63,3 +63,6 @@ bot/.swamp/
 # Scratchpad
 dev-logs/
 memory/
+
+# Live tailscale ACL policy: real user emails + tailnet IPs; this repo is public
+swamp/tailscale-acl-policy.yaml
