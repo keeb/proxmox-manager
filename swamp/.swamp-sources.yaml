@@ -13,3 +13,5 @@ sources:
   - path: /home/keeb/git/swamp-extensions/prometheus
   - path: /home/keeb/git/swamp-extensions/grafana
   - path: /home/keeb/git/proxmox-manager/swamp/local-models
+  - path: /home/keeb/git/swamp-extensions/discord
+  - path: /home/keeb/git/swamp-extensions/claude-maker

@@ -1,0 +1,32 @@
+# The Discord bot talks to swampctl (swamp serve) as user:discord-bot.
+# It discovers game servers (behavior read), runs the game workflows and the
+# status/op/deop methods, and reads fleet/metrics data. Nothing else — no
+# vault reads of its own, no definition writes, no destructive VM workflows.
+grants:
+  - subject: user:discord-bot
+    effect: allow
+    actions: [read]
+    resources: ["workflow:*", "behavior:*", "data:*"]
+  - subject: user:discord-bot
+    effect: allow
+    actions: [run]
+    resources:
+      - "workflow:start-*"
+      - "workflow:stop-*"
+      - "workflow:reboot-*"
+      - "workflow:status-*"
+      - "workflow:update-calamity"
+      - "workflow:sync-fleet"
+      # game-server behaviors (status/op/deop); suffix wildcards aren't allowed
+      - "behavior:allthemonsMinecraft"
+      - "behavior:infinityMinecraft"
+      - "behavior:minecraftGame"
+      - "behavior:evolution-minecraft"
+      - "behavior:calamityTerraria"
+      # what the game workflows themselves step through
+      - "behavior:keebDev02"
+      - "behavior:fleet"
+  - subject: user:discord-bot
+    effect: deny
+    actions: [run]
+    resources: ["workflow:delete-*", "workflow:create-*", "workflow:remove-*", "workflow:deploy-*"]

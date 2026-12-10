@@ -33,7 +33,7 @@ lookup table. Runtime values come from `swamp data get`; model definitions from
 
 | Workflow | Source | What it does |
 |----------|--------|-------------|
-| `start-minecraft` | pulled | Start a Minecraft VM + server (`--input vmName=X tmuxSession=Y serverDir=Z startScript=S logPath=L`) |
+| `start-minecraft` | local | Start a Minecraft VM + server (`--input server=<behavior> --input vmName=X`); `stop-`/`status-minecraft` take the same inputs, `reboot-minecraft` nests stop + start |
 | `stop-minecraft` | pulled | Stop a Minecraft server + VM (same inputs) |
 | `reboot-minecraft` | pulled | Stop + start a Minecraft server (same inputs) |
 | `status-minecraft` | pulled | Query Minecraft player count (same inputs) |
@@ -53,27 +53,34 @@ lookup table. Runtime values come from `swamp data get`; model definitions from
 | `stop-vm` | pulled | Stop any VM by name (`--input vmName=X`) |
 | `create-vm` | pulled | Create a new VM by name (`--input vmName=X`) |
 | `delete-vm` | pulled | Delete a VM by name (`--input vmName=X`) |
-| `create-stateful-vm` | pulled | Full provisioning: create VM, PXE boot, install Alpine to disk, reboot from disk |
+| `create-alpine-vm` | local | Full provisioning: create VM, cpu=host, PXE boot, install Alpine to disk (NFS detached), reboot from disk, setup-monitoring; never reinstalls an existing VM |
 | `setup-docker` | pulled | Install Docker Engine on a running VM by name |
 | `setup-tailscale` | pulled | Install Tailscale and authenticate on a running VM by name |
 | `destroy-slate` | local | Stop and delete the slate VM |
-| `start-gold-image` | local | Start the gold-image VM |
 | `deploy-apkovl` | pulled | Package gold-image overlay and deploy to TFTP server |
 | `init-proxy` | local | Initialize nginx stream proxy directory on treehouse |
 | `configure-proxy` | pulled | Configure nginx stream proxy on treehouse for a backend service |
-| `collect-game-metrics` | pulled | Collect player metrics from all game servers (runs on slate via cron) |
-| `setup-game-metrics` | pulled | One-time: enable textfile collector on a game server VM (`--input vmName=X`) |
+| `collect-game-metrics` | local | Player metrics from every game server (forEach; stopped VMs guarded) + `@keeb/fleet-report`; `trigger.schedule */10` on swampctl |
 | `minecraft-install` | pulled | Install a Minecraft server pack on a VM (`--input vmName=X`) |
 | `minecraft-install-ftb` | local | Install an FTB pack via FTB's server installer (`--input vmName=X packId=N versionId=N javaPackage=openjdk25-jre jvmMemory=8G`); pack/version IDs from `api.feed-the-beast.com/v1/modpacks/public/modpack/<id>` |
-| `install-monitoring` | local | Install monitoring agents (node-exporter + promtail) on a VM (`--input vmName=X`) |
 | `setup-monitoring` | pulled | Full monitoring setup: install agents + configure wiring + register with Prometheus (`--input vmName=X`) |
-| `configure-monitoring` | pulled | Configure monitoring wiring (promtail, Prometheus target registration) (`--input vmName=X`) |
 | `sync-tailnet` | local | Sync Tailscale machine inventory |
-| `fleet-report` | local | Sync fleet, collect game server telemetry, and generate snapshot data for reporting |
-| `setup-fleet-report` | local | Install fleet-report cron job on slate |
 | `deploy-dashboards` | local | Push all 5 Grafana dashboard JSONs to Grafana |
 | `deploy-alerts` | local | Configure Discord contact point + notification policy + push all alert rules |
 | `deploy-grafana` | local | Full Grafana deploy: dashboards then alerting |
+
+### Control plane & workers
+
+| Workflow | What it does |
+|----------|-------------|
+| `create-alpine-vm` | Building block: fresh stateful Alpine VM (cpu=host, PXE install, `pxePersistence: detach`); never reinstalls an existing VM (guards on `create.outputs.created`) |
+| `create-swamp-controller` | `create-alpine-vm` + `bootstrap-swamp-controller` → swampctl from nothing |
+| `bootstrap-swamp-controller` | glibc runtime, swamp binary (sha-compared), repo sync, TLS + `swamp serve` under OpenRC |
+| `create-swamp-worker` | `create-alpine-vm` + `swamp-workers.enroll` → new pool worker (`--input vmName=worker-NN`) |
+| `remove-swamp-worker` | drain → park → (approval) → delete → fleet resync (`--input vmName=… destroy=true`) |
+| `worker-smoke` | auth + fleet.sync placed on `pool=homelab` + assert |
+| `authorize-controller-key` | swampctl's SSH key → listed VMs' authorized_keys (fan-out); then `deploy-apkovl` bakes it in |
+| `detach-pxe-persistence` | strip inherited TrueNAS NFS mounts from an installed VM |
 
 ### Modpack updates (infinity)
 
@@ -90,7 +97,6 @@ lookup table. Runtime values come from `swamp data get`; model definitions from
 | Workflow | Source | What it does |
 |----------|--------|-------------|
 | `vm-lifecycle-test` | pulled | Full create/start/stop/delete cycle via fleet |
-| `guest-agent-test` | pulled | Create, start, validate IP via guest agent, cleanup |
 
 ## Extension Models
 
@@ -200,7 +206,7 @@ Tag conventions: `["deploy", "<target>"]` for deploys, `["game", "<action>", "<s
 - **evolution-minecraft** (`minecraft/server`) — FTB Evolution 2 (FTB pack 135, NeoForge 26.1.2, Java 25) on fleet `evolution`; `./run.sh`, JVM heap in `~/game/user_jvm_args.txt`. Public `ftb.keeb.dev` (:25565 via streamProxy), LAN `10.0.0.185:25565`
 - **evolution-ssh** (`ssh/host`) / **evolution-tailscale** (`tailscale/node`) — exec + tailscale install on evolution (authKey from vault `tailscaleAuthKey`)
 - **ftb-evolution-modpack** (`curseforge/modpack`) — slug `ftb-evolution-2`; FTB ships NO CurseForge server pack, so installs go through `minecraft-install-ftb` instead (new definitions must be lowercase kebab-case)
-- **minecraftGame** (`minecraft/server`) — generic Minecraft server, SSH host from fleet (dynamic vmName), paths from workflow inputs
+- **minecraftGame** (`minecraft/server`) — generic Minecraft server used only by `minecraft-install` (paths from step inputs); running servers each have their own behavior
 - **minecraftInstaller** (`minecraft/installer`) — Minecraft server pack installer, SSH host from fleet (dynamic vmName)
 - **calamityTerraria** (`terraria/server`) — Terraria server control, SSH host from fleet calamity IP
 - **alpineInstaller** (`alpine/install`) — Alpine disk installer, SSH host from fleet (dynamic vmName)
@@ -220,22 +226,11 @@ Tag conventions: `["deploy", "<target>"]` for deploys, `["game", "<action>", "<s
 
 ## Deploy & Bot Runtime
 
-The Discord bot is a Deno app in `bot/`, packaged as the `discord-bot` Docker image and run on **slate** (`10.0.0.33`). The same image is reused by the slate crons (`game-metrics`, `fleet-report`).
+The Discord bot is a Deno app in `bot/`, packaged as the `discord-bot` Docker image and run on **slate** (`10.0.0.33`) — slate's only job. The bot only ever shells out to `swamp`, and that CLI is a **thin client of swampctl**: `bot/.env` carries `SWAMP_SERVE_URL`, the `discord-bot` server token and the control-plane CA, so every command executes on swampctl as `user:discord-bot` (`swamp/grants/discord-bot.yaml`). Slate holds no repo, datastore, vault or SSH keys; the container mounts only `/opt/proxmox-manager/bot` and `/root/.config/swamp` (the swamp-club credential every swamp process needs to start). `bot/config.ts` refuses to start without `SWAMP_SERVE_URL`/`SWAMP_SERVER_TOKEN`.
 
-**How the image gets its swamp binary** — `bot/Dockerfile` is:
-```dockerfile
-FROM denoland/deno:debian
-RUN apt-get update && apt-get install -y --no-install-recommends curl rsync openssh-client jq ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY swamp /usr/local/bin/swamp
-RUN chmod +x /usr/local/bin/swamp
-```
-The binary is **baked into the image at build time** from `bot/swamp` (on slate: `/opt/proxmox-manager/bot/swamp`). Containers run the image's `/usr/local/bin/swamp` — **NOT** the binary on the mounted `/opt/proxmox-manager` volume. So a `syncBinary` only changes a file on disk; it takes effect at the next image build.
+`bot/Dockerfile` bakes the swamp binary (`bot/swamp`, copied by `syncBinary`) into the image; only `ca-certificates` is installed besides.
 
-**`deploy-bot` workflow steps** (`swamp/workflows/...deploy-bot.yaml`): `auth` → `lookup-slate` → `sync-code` (rsync repo) ∥ `sync-bot` (rsync `bot/`) ∥ `sync-binary` (`which swamp` → `/opt/proxmox-manager/bot/swamp`) ∥ `sync-auth` → `sync-secrets` → `build-image` (`slateDocker.build`, context `/opt/proxmox-manager/bot`, tag `discord-bot`) → `write-env` → `start-bot` (`slateDocker.run`) → `annotate`.
-
-**Updating just the binary** (no bot restart): `swampRepo.syncBinary` → `slateDocker.build`. Per-tick crons auto-pick-up `discord-bot:latest` next run; the long-running `discord-bot` container keeps the old image until `start-bot`/`deploy-bot`. See CLAUDE.md for the recipe + the lock-contention warning.
-
-**syncCode `--delete` hazards:** `swampRepo.syncCode` rsyncs with `--delete`. Excludes must include `bot/` (sync-code and sync-bot run in parallel), and slate-local datastore state (`_extension_catalog.db*`, `pulled-extensions/`, `.swamp-sources.yaml`) — otherwise a deploy clobbers them. Tracked via `SWAMP_EXCLUDES`.
+**`deploy-bot`** (run it via swampctl): `auth` → `lookup-slate` → `sync-bot` (rsync `bot/`, `--delete`, keeps `.env`/CA/binary) ∥ `sync-binary` ∥ `sync-auth` → `write-env` (after sync-bot) + `build-image` → `start-bot` → `annotate`.
 
 ## Datastore & Namespaces
 
@@ -243,8 +238,8 @@ Shared MongoDB datastore on **hancock** (`10.0.0.12:27017`, db `swamp`, tenant `
 
 | Namespace | Written by |
 |-----------|-----------|
-| `proxmox-manager` | this repo (`~/git/proxmox-manager/swamp`, repoId `921ecec9…`) **and** slate's `/opt/proxmox-manager` via the `*/10 collect-game-metrics` cron |
-| `fleet-report` | slate's hourly `fleet-report` cron (uses a `SWAMP_DATASTORE` env override to redirect namespace) |
+| `proxmox-manager` | this repo — in practice swamp serve on swampctl (`/home/keeb/git/proxmox-manager/swamp` there) plus occasional local runs |
+| `fleet-report` | retired (slate's old hourly cron); historical data only |
 | `proxmox-manager-slate`, `swamp-media` | other repos sharing the same Mongo |
 
 **Inspect the datastore** from `~/git/mongo-stats` (the `treehouse` model = `@keeb/mongodb` + `mongodb_datastore_stats.ts`):
@@ -254,22 +249,9 @@ swamp model method run treehouse datastore_stats --input '{"namespace":"proxmox-
 ```
 The stats report's **Locks** column counts raw `_locks` documents in Mongo (stale records included) — distinct from swamp's live `__global__` lock (`swamp datastore lock status`). The **Active window** is min/max `updatedAt` of `_paths`; content-addressed dedup means identical re-writes (e.g. all game servers offline) don't advance it.
 
-**Lock contention:** running local `swamp` against this datastore grabs the global lock and can time out a concurrent slate cron tick (`Lock held by keeb@think.tank`). For stuck locks: `swamp datastore lock status` / `swamp datastore lock release --force`.
+**Lock contention:** a local `swamp` run against this datastore competes with swampctl for per-model and global locks (a local `fleet.create` timed out behind serve's `fleet.sync`). Run through serve (`. ~/.config/swamp/swampctl.env`). For stuck locks: `swamp datastore lock status` / `swamp datastore lock release --force`.
 
 > The swamp binary version string `20260206…-sha.` is a **dev-build name artifact, always current** — not stale. Ignore "swamp repo upgrade" / superseded-skill warnings as a version signal.
-
-## slate Crons
-
-`crontab -l` on slate (`10.0.0.33`), all wrapped in `docker rm -f <name>; docker run --rm --name <name> ... timeout <N>`:
-
-| Schedule | Job | Namespace | Notes |
-|----------|-----|-----------|-------|
-| `*/10 * * * *` | `collect-game-metrics` (`timeout 600`) | `proxmox-manager` | writes game player metrics |
-| `0 * * * *` | `fleet-report` (`timeout 600`) | `fleet-report` | hourly fleet snapshot |
-| `5 8 * * *` | `post-fleet-report` (`timeout 300`) | — | posts the daily report |
-| `0 8 * * *` | `mms-inventory` | — | **broken: image `mms-inventory` missing → `pull access denied`** |
-
-The `docker rm -f` prefix prevents the `--name` Conflict wedge where a hung container blocks every subsequent tick. The `timeout` wrapper guards against a slow datastore push hanging the tick — but if the push exceeds the timeout it's killed mid-write (the 06-14 "leaderboard frozen" failure mode). Logs: `/var/log/{game-metrics,fleet-report,mms-inventory}.log`.
 
 ## Modpack Updates (infinity)
 
@@ -318,15 +300,14 @@ Deno app in `bot/`. Runs swamp workflows via chat commands in `#clankers` (requi
 
 Game server VMs are auto-discovered at startup from swamp model definitions (types `@keeb/minecraft/server` and `@keeb/terraria/server`). The `serverName` globalArgument in each definition determines the VM name. Supported actions are type-inherent (minecraft: start/stop/reboot/status/op/deop; terraria: start/stop/reboot/update/status).
 
-For minecraft servers, the bot calls generic workflows (`start-minecraft`, etc.) passing `vmName` and server config (tmuxSession, serverDir, startScript, logPath) extracted from the definition's globalArguments. For terraria servers, the bot calls per-server workflows (`start-calamity`, etc.).
+For minecraft servers, the bot calls the per-verb workflows (`start-minecraft`, etc.) with `vmName` and `server` = the discovered behavior, which holds tmux session/dirs/script/log path. For terraria servers, the bot calls per-server workflows (`start-calamity`, etc.).
 
 ### Adding a new game server (checklist)
 
 1. Create an extension model definition (or reuse `minecraft/server` / `terraria/server`) with `serverName` in globalArguments.
 2. Create per-server workflows (or reuse the generic `start-minecraft` etc.).
-3. Add the server's `collectMetrics` call to the `collect-game-metrics` workflow.
-4. `swamp workflow run setup-game-metrics --input '{"vmName":"X"}'` — node_exporter + textfile collector.
-5. `swamp workflow run configure-monitoring --input '{"vmName":"X"}'` — register with Prometheus hub.
+3. Add `<behavior>: <vmName>` to `inputs.servers` (default map) in the `collect-game-metrics` workflow, then `swamp-controller syncRepo`.
+4. `swamp workflow run setup-monitoring --input vmName=X --input gameMetrics=true` — node_exporter + promtail + textfile collector; Prometheus picks the VM up from the dynamic `fleet.json` (no registration step).
 6. `swamp workflow run deploy-bot` — bot auto-discovers game servers at startup.
 7. Update CLAUDE.md / this file's workflow + instance tables.
 
@@ -341,7 +322,7 @@ For minecraft servers, the bot calls generic workflows (`start-minecraft`, etc.)
 
 ## Game Metrics
 
-Player metrics are collected via the `*/10` `collect-game-metrics` cron on slate. The workflow: auth → sync-fleet → `collectMetrics` on all game servers in parallel.
+Player metrics are collected by `collect-game-metrics`, fired every 10 minutes by swamp serve on swampctl (`trigger.schedule`). The workflow: auth → sync-fleet → one `forEach` over `inputs.servers` (behavior → VM); servers whose VM isn't running are guarded (skipped), and `allowFailure` keeps one broken server from failing the tick. The run also renders `@keeb/fleet-report` (`swamp report get @keeb/fleet-report --workflow collect-game-metrics --markdown`).
 
 Each game server's `collectMetrics` method:
 1. SSHes to the game VM to query live player count (tmux `list` for Minecraft, `playing` for Terraria)

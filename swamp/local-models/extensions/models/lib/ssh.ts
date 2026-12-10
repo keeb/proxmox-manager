@@ -7,7 +7,7 @@ export function isValidSshHost(host) {
   return true;
 }
 
-export async function sshExec(ip, user, command) {
+export async function sshExec(ip, user, command, opts = {}) {
   // @ts-ignore - Deno API
   const proc = new Deno.Command("ssh", {
     args: [
@@ -20,8 +20,20 @@ export async function sshExec(ip, user, command) {
       `${user}@${ip}`,
       command,
     ],
+    stdin: opts.stdin === undefined ? "null" : "piped",
+    stdout: "piped",
+    stderr: "piped",
   });
-  const result = await proc.output();
+  let result;
+  if (opts.stdin === undefined) {
+    result = await proc.output();
+  } else {
+    const child = proc.spawn();
+    const w = child.stdin.getWriter();
+    await w.write(new TextEncoder().encode(opts.stdin));
+    await w.close();
+    result = await child.output();
+  }
   const stdout = new TextDecoder().decode(result.stdout);
   const stderr = new TextDecoder().decode(result.stderr);
   if (result.code !== 0) {

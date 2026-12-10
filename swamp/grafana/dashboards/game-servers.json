@@ -423,7 +423,7 @@
           },
           "targets": [
             {
-              "expr": "{filename=\"/var/log/game-metrics.log\"} | json",
+              "expr": "{host=\"swampctl\", filename=\"/var/log/swamp-serve.log\"}",
               "queryType": "range",
               "refId": "A"
             }

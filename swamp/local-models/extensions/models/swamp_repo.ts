@@ -15,35 +15,6 @@ const RepoSchema = z.object({
   timestamp: z.string(),
 });
 
-const SWAMP_EXCLUDES = [
-  // Host-local sources config — the local file points at /home/keeb/... source
-  // paths that don't exist on slate. Syncing it shadows slate's pulled
-  // extensions (declares them source-based → source missing → type won't load),
-  // breaking the datastore and every @keeb/* model. Slate runs off pulled
-  // extensions, so it must keep its own (absent) sources file.
-  ".swamp-sources.yaml",
-  ".swamp/data/",
-  ".swamp/outputs/",
-  ".swamp/workflow-runs/",
-  ".swamp/logs/",
-  ".swamp/definitions-evaluated/",
-  ".swamp/workflows-evaluated/",
-  // Host-local state — clobbering slate's copy with the local one rewires its
-  // catalog to /home/keeb/... paths and/or wipes pulled extensions (slate's
-  // extension set may differ from local — e.g. @keeb/mongodb-datastore).
-  ".swamp/_extension_catalog.db*",
-  ".swamp/pulled-extensions/",
-  ".swamp/audit/",
-  ".swamp/bundles/",
-  ".swamp/datastore/",
-  ".swamp/datastore-bundles/",
-  ".swamp/driver-bundles/",
-  ".swamp/report-bundles/",
-  ".swamp/vault-bundles/",
-  ".swamp/files/",
-  ".swamp/inputs-evaluated/",
-  ".swamp/telemetry/",
-];
 
 export const model = {
   type: "@keeb/swamp/repo",
@@ -59,7 +30,7 @@ export const model = {
   globalArguments: GlobalArgs,
   methods: {
     syncCode: {
-      description: "Rsync swamp repo to remote host",
+      description: "Rsync a local directory (e.g. ../bot) to the remote host, --delete, with caller-supplied excludes",
       arguments: z.object({
         excludes: z.union([z.array(z.string()), z.string()]).default([]).describe("Additional rsync excludes"),
         localDir: z.string().optional().describe("Override source directory (absolute or relative to repoDir)"),
@@ -81,7 +52,7 @@ export const model = {
         await sshExec(sshHost, sshUser, `which rsync || apk add rsync`);
 
         const excludeArgs = [];
-        for (const ex of [...SWAMP_EXCLUDES, ...userExcludes]) {
+        for (const ex of userExcludes) {
           excludeArgs.push("--exclude", ex);
         }
 
@@ -218,87 +189,6 @@ export const model = {
           remoteDir: context.globalArgs.remoteDir,
           component: "auth",
           success: true,
-          logs: logs.join("\n"),
-          timestamp: new Date().toISOString(),
-        });
-        return { dataHandles: [handle] };
-      },
-    },
-
-    updateSwamp: {
-      description: "Self-update the swamp binary on the remote host via a glibc container (slate is musl, so the binary needs a glibc runtime to self-replace)",
-      arguments: z.object({
-        binarySubpath: z.string().default("swamp").describe("Path to swamp binary relative to remoteDir"),
-        image: z.string().default("denoland/deno:debian").describe("Glibc-based docker image to run swamp inside"),
-      }),
-      execute: async (args, context) => {
-        const { sshHost, sshUser = "root", remoteDir } = context.globalArgs;
-        if (!isValidSshHost(sshHost)) throw new Error("sshHost is required — is the target VM running?");
-
-        const fullRemotePath = `${remoteDir}/${args.binarySubpath}`;
-        const remoteParent = fullRemotePath.substring(0, fullRemotePath.lastIndexOf("/"));
-        const binaryName = fullRemotePath.substring(fullRemotePath.lastIndexOf("/") + 1);
-        const logs = [];
-        const log = (msg) => logs.push(msg);
-
-        log(`Updating ${sshHost}:${fullRemotePath} via ${args.image}`);
-        // Bind-mount the parent dir (not the file itself) so swamp update's atomic rename lands on host disk.
-        const cmd = `docker run --rm -v ${remoteParent}:/work ${args.image} /work/${binaryName} update`;
-        const result = await sshExec(sshHost, sshUser, cmd);
-        const combined = `${result.stdout}\n${result.stderr}`.trim();
-        log(combined);
-
-        const handle = await context.writeResource("repo", "swamp-update", {
-          remoteDir,
-          component: "swamp-update",
-          success: true,
-          logs: logs.join("\n"),
-          timestamp: new Date().toISOString(),
-        });
-        return { dataHandles: [handle] };
-      },
-    },
-
-    syncSecrets: {
-      description: "Rsync vault secrets to remote host (soft-fail)",
-      arguments: z.object({}),
-      execute: async (_args, context) => {
-        const { sshHost, sshUser = "root", remoteDir } = context.globalArgs;
-        if (!isValidSshHost(sshHost)) throw new Error("sshHost is required — is the target VM running?");
-
-        const repoDir = context.repoDir;
-        const logs = [];
-        const log = (msg) => logs.push(msg);
-
-        log(`Syncing vault secrets to ${sshHost}`);
-
-        // @ts-ignore - Deno API
-        const rsync = new Deno.Command("rsync", {
-          args: [
-            "-avz",
-            "-e", "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null",
-            `${repoDir}/.swamp/secrets/`,
-            `${sshUser}@${sshHost}:${remoteDir}/.swamp/secrets/`,
-          ],
-        });
-        const result = await rsync.output();
-        const rsyncOut = new TextDecoder().decode(result.stdout);
-        const rsyncErr = new TextDecoder().decode(result.stderr);
-
-        let success = true;
-        if (result.code !== 0) {
-          log(`Warning: vault secrets sync failed — swamp workflows may need manual vault setup on remote`);
-          log(rsyncErr.trim());
-          success = false;
-        } else {
-          log(`Vault secrets synced`);
-          log(rsyncOut.trim());
-        }
-
-        const handle = await context.writeResource("repo", "secrets", {
-          remoteDir,
-          component: "secrets",
-          success,
           logs: logs.join("\n"),
           timestamp: new Date().toISOString(),
         });

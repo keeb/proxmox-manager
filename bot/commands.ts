@@ -30,20 +30,16 @@ interface DiscoveredVm {
   gameType: string;
   modelName: string;
   supportedActions: Set<string>;
-  serverConfig: Record<string, string>;
 }
 
 const vmRegistry = new Map<string, DiscoveredVm>();
 
 const PLAYER_NAME_ACTIONS = new Set(["op", "deop"]);
 
-const REPO_DIR = Deno.env.get("SWAMP_REPO_DIR") || new URL("../swamp/", import.meta.url).pathname;
-
 async function discoverGameServers(): Promise<void> {
   vmRegistry.clear();
   const cmd = new Deno.Command("swamp", {
     args: ["model", "search", "server", "--json"],
-    cwd: REPO_DIR,
     stdout: "piped",
     stderr: "piped",
   });
@@ -71,7 +67,6 @@ async function discoverGameServers(): Promise<void> {
     // Get full definition to read globalArguments.serverName
     const getCmd = new Deno.Command("swamp", {
       args: ["model", "get", m.name, "--json"],
-      cwd: REPO_DIR,
       stdout: "piped",
       stderr: "piped",
     });
@@ -89,21 +84,11 @@ async function discoverGameServers(): Promise<void> {
     const actions = GAME_TYPE_ACTIONS[gameType];
     if (!actions) continue;
 
-    const ga = def.globalArguments || {};
-    const serverConfig: Record<string, string> = {};
-    for (const key of ["tmuxSession", "serverDir", "startScript", "logPath"]) {
-      const val = ga[key];
-      if (val && !String(val).includes("${{")) {
-        serverConfig[key] = String(val);
-      }
-    }
-
     vmRegistry.set(serverName, {
       vmName: serverName,
       gameType,
       modelName: m.name,
       supportedActions: new Set(actions),
-      serverConfig,
     });
   }
 
@@ -113,7 +98,6 @@ async function discoverGameServers(): Promise<void> {
 async function getWorkflowSteps(workflowName: string): Promise<WorkflowStep[] | null> {
   const cmd = new Deno.Command("swamp", {
     args: ["workflow", "get", workflowName, "--json"],
-    cwd: REPO_DIR,
     stdout: "piped",
     stderr: "piped",
   });
@@ -160,7 +144,6 @@ async function runWorkflowStreaming(
     : [];
   const cmd = new Deno.Command("swamp", {
     args: ["workflow", "run", workflowName, ...inputArgs],
-    cwd: REPO_DIR,
     stdout: "piped",
     stderr: "piped",
   });
@@ -173,9 +156,14 @@ async function runWorkflowStreaming(
   let fullOutput = "";
   let failedStep: string | undefined;
 
-  const stepStarted = /·([^·\s]+)\s+Step started$/;
-  const stepCompleted = /·([^·\s]+)\s+Step completed$/;
-  const stepFailed = /·([^·\s]+)\s+Step failed/;
+  // Current CLI format (local or via swampctl):
+  //   " main │ step auth · keebDev02 · auth · start 02:05:38 UTC"
+  //   " main │ done auth in 268ms · …"   /  " main │ done ✓ is-worker in …"
+  //   " main │ failed create in 1m31s · …"
+  //   " main │ skipped collect-x (guarded) · …"  → counts as done
+  const stepStarted = /│\s*step\s+(\S+)\s+·/;
+  const stepCompleted = /│\s*(?:done\s+(?:✓\s+)?(\S+)\s+in\s|skipped\s+(\S+)\s+\()/;
+  const stepFailed = /│\s*failed\s+(\S+)\s+in\s/;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -197,7 +185,7 @@ async function runWorkflowStreaming(
       }
       match = line.match(stepCompleted);
       if (match) {
-        const idx = stepNameToIdx.get(match[1]);
+        const idx = stepNameToIdx.get(match[1] ?? match[2]);
         if (idx !== undefined) { statuses[idx] = "done"; await onUpdate(); }
         continue;
       }
@@ -229,7 +217,6 @@ async function runWorkflowStreaming(
 async function runSyncFleet(): Promise<{ ok: boolean; error?: string }> {
   const cmd = new Deno.Command("swamp", {
     args: ["workflow", "run", "sync-fleet"],
-    cwd: REPO_DIR,
     stdout: "piped",
     stderr: "piped",
   });
@@ -247,7 +234,6 @@ async function getFleetVmData(): Promise<{ ok: boolean; vms: any[]; error?: stri
   for (const vmName of vmRegistry.keys()) {
     const cmd = new Deno.Command("swamp", {
       args: ["data", "get", "fleet", vmName, "--json"],
-      cwd: REPO_DIR,
       stdout: "piped",
       stderr: "piped",
     });
@@ -275,7 +261,6 @@ async function runSwampModelMethod(modelName: string, methodName: string, inputs
     : [];
   const cmd = new Deno.Command("swamp", {
     args: ["model", "method", "run", modelName, methodName, "--json", ...inputArgs],
-    cwd: REPO_DIR,
     stdout: "piped",
     stderr: "piped",
   });
@@ -402,12 +387,13 @@ export async function handleMessage(message: Message): Promise<void> {
       return;
     }
 
-    // Minecraft uses generic workflows with vmName input; others use per-server workflows
+    // Minecraft: one workflow per verb, told which per-server behavior to drive;
+    // others use per-server workflows
     let workflowName: string;
     let workflowInputs: Record<string, string> | undefined;
     if (vm.gameType === "minecraft") {
       workflowName = `${command}-minecraft`;
-      workflowInputs = { vmName, ...vm.serverConfig };
+      workflowInputs = { vmName, server: vm.modelName };
     } else {
       workflowName = `${command}-${vmName}`;
     }
@@ -468,7 +454,6 @@ export async function handleMessage(message: Message): Promise<void> {
         : [];
       const cmd = new Deno.Command("swamp", {
         args: ["workflow", "run", workflowName, ...inputArgs],
-        cwd: REPO_DIR,
         stdout: "piped",
         stderr: "piped",
       });

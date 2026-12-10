@@ -4,7 +4,7 @@ Model-driven VM lifecycle automation for Proxmox, built with [swamp](https://git
 
 ## What's in the box
 
-**Swamp workflows** — 37 workflows that compose 16 TypeScript extension models (15 from 10 published `@keeb/*` extensions, 1 local) to automate VM creation, OS installation, service deployment, monitoring, and more. A full `create-stateful-vm` run (create VM, PXE boot, install Alpine to disk, reboot) takes ~65 seconds.
+**Swamp workflows** — 37 workflows that compose 16 TypeScript extension models (15 from 10 published `@keeb/*` extensions, 1 local) to automate VM creation, OS installation, service deployment, monitoring, and more. A full `create-alpine-vm` run (create VM, PXE boot, install Alpine to disk, reboot, monitoring) takes ~70 seconds.
 
 **Discord bot** — Deno app that exposes VM start/stop/reboot to users via chat commands. Manages Minecraft servers (`allthemons`, `infinity`) and a Terraria server (`calamity`). Game servers are auto-discovered from swamp model definitions.
 
@@ -79,23 +79,17 @@ Run any workflow with `swamp workflow run <name>`.
 | `stop-vm` | Stop any VM by name (`--input vmName=X`) |
 | `create-vm` | Create a new VM by name |
 | `delete-vm` | Delete a VM by name |
-| `create-stateful-vm` | Full provisioning: create, PXE boot, install Alpine, reboot from disk |
+| `create-alpine-vm` | Full provisioning: create, PXE boot, install Alpine, reboot from disk, monitoring |
 | `setup-docker` | Install Docker Engine on a running VM |
 | `setup-tailscale` | Install Tailscale and authenticate on a running VM |
 | `destroy-slate` | Stop and delete the slate VM |
-| `start-gold-image` | Start the gold-image VM |
 | `deploy-apkovl` | Package gold-image overlay and deploy to TFTP server |
 | `init-proxy` | Initialize nginx stream proxy directory on treehouse |
 | `configure-proxy` | Configure nginx stream proxy on treehouse |
-| `collect-game-metrics` | Collect player metrics from all game servers (runs via cron) |
-| `setup-game-metrics` | Enable textfile collector on a game server VM |
+| `collect-game-metrics` | Player metrics from all game servers + fleet report; scheduled every 10 min by swamp serve on swampctl |
 | `minecraft-install` | Install a Minecraft server pack on a VM |
-| `install-monitoring` | Install monitoring agents (node-exporter + promtail) on a VM |
 | `setup-monitoring` | Full monitoring setup: install agents + configure wiring + register with Prometheus |
-| `configure-monitoring` | Configure monitoring wiring (promtail, Prometheus targets) |
 | `sync-tailnet` | Sync Tailscale machine inventory |
-| `fleet-report` | Sync fleet, collect telemetry, generate snapshot for reporting |
-| `setup-fleet-report` | Install fleet-report cron job on slate |
 | `deploy-dashboards` | Push all Grafana dashboards from repo |
 | `deploy-alerts` | Configure Discord contact point + notification policy + alert rules |
 | `deploy-grafana` | Full Grafana deploy: dashboards then alerting |
@@ -105,7 +99,6 @@ Run any workflow with `swamp workflow run <name>`.
 | Workflow | What it does |
 |----------|-------------|
 | `vm-lifecycle-test` | Full create/start/stop/delete cycle |
-| `guest-agent-test` | Create, start, validate IP via guest agent, cleanup |
 
 ## How it works
 
@@ -159,13 +152,13 @@ Game servers are auto-discovered at startup from swamp model definitions (types 
 
 ## Game metrics and monitoring
 
-Player metrics are collected every 2 minutes via cron on slate. The `collect-game-metrics` workflow queries each game server for live player counts and writes `.prom` files for node_exporter's textfile collector.
+Player metrics are collected every 10 minutes by `collect-game-metrics`, scheduled by swamp serve on the swampctl control plane. It queries each running game server for live player counts, writes `.prom` files for node_exporter's textfile collector, and renders the `@keeb/fleet-report` snapshot.
 
 Prometheus on hancock (10.0.0.12) scrapes node_exporter on each game VM at `:9100`. Grafana dashboards visualize node health, game player counts, and system metrics. Alert rules notify via Discord webhook.
 
 Setup for a new game server VM:
 1. `swamp workflow run setup-monitoring --input vmName=X` — install agents + configure wiring + register with Prometheus
-2. Add the VM's `collectMetrics` call to the `collect-game-metrics` workflow
+2. Add `<behavior>: <vmName>` to `inputs.servers` in the `collect-game-metrics` workflow
 3. Deploy bot to pick up the new server: `swamp workflow run deploy-bot`
 
 ## License

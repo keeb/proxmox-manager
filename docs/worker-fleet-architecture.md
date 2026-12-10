@@ -1,378 +1,236 @@
-# Worker-Fleet Architecture — Design
+# Worker-Fleet Architecture
 
-**Status:** Proposed · **Date:** 2026-07-06 · **Owner:** keeb
+**Status:** Built (phases 1–2 and the elastic pool) · **Proposed:** 2026-07-06 · **Built:** 2026-12-10 · **Owner:** keeb
 
-A deliberate redesign of how slate (and the rest of the VM fleet) operates:
-retire the fat-client / hand-rolled-cron model and move to a single
-**orchestrator** with the VMs as a **worker fleet**, scheduled work as workflow
-**triggers**, and idle VMs as **scale-from-zero** capacity.
+One `swamp serve` — the **orchestrator**, on the dedicated **swampctl** VM — is
+the only long-lived swamp process. It owns every schedule, executes workflows,
+answers the Discord bot and the laptop as clients, and dispatches placed steps to
+an **elastic pool of worker VMs**. The slate crontab of `docker run … swamp`
+wrappers is gone.
 
-This is a design document, not a runbook. It states the target, the reasoning,
-the explicit decisions, and a phased migration — so the architecture is chosen,
-not emergent.
+This document records what was built, the decisions behind it (including where
+the build deviated from the July proposal), how to operate it, and what is still
+open. Day-to-day commands live in [CLAUDE.md](../CLAUDE.md).
 
 ---
 
 ## 0. Terminology — two things called "fleet"
 
-Get this straight before reading further; the collision is real and unavoidable.
-
 | Term | Meaning here |
 |------|--------------|
-| **VM fleet** (`fleet` model) | Our existing Proxmox concept: one `fleet` definition holding every VM as a named resource. Storage/inventory shape. |
-| **Worker fleet** (swamp) | A pool of swamp *workers* sharing one enrollment token, auto-labeled `fleet=<token>`. Compute shape. |
+| **VM fleet** (`fleet` behavior) | One `fleet` definition holding every Proxmox VM as a named resource (`fleet/<vm>`: vmid, status, ip, maxmem). Inventory. |
+| **Worker fleet / pool** (swamp) | Swamp workers enrolled with one fleet token (`homelab-pool`), auto-labeled `fleet=homelab-pool`, bound label `pool=homelab`. Compute. |
 
-**The thesis of this design is that these two should become the same population:**
-every VM in the VM fleet is also a member of a swamp worker fleet. "Fleet" stops
-being just an inventory list and becomes an execution substrate.
+The July thesis was that the two populations converge (every VM a worker). As
+built they don't yet: the pool is dedicated worker VMs (§4 D2).
 
 ---
 
-## 1. Current architecture — the fat client
+## 1. Before — slate as a second authority
 
-Today **slate is a second orchestrator**. `/opt/proxmox-manager` carries a full
-copy of the durable world, and slate runs `swamp` locally as a co-equal
-authority against the shared Mongo on hancock.
+slate carried a full copy of the repo, vault, extension catalog and a baked swamp
+binary, and ran four crontab entries, each `docker rm -f <n>; docker run --rm
+--name <n> discord-bot … timeout N swamp workflow run …`. Every one of those
+processes was a cold, short-lived swamp opening the shared Mongo datastore and
+fighting the laptop for the same locks.
 
-```
-   laptop (keeb@think.tank)            slate (10.0.0.33, vmid 100)
-   full repo + binary + vault          full repo + baked binary + vault + auth
-   + auth + catalog                    + catalog  (discord-bot:latest image)
-        │                                    │
-        │   swamp (local authority)          │   Alpine crontab:
-        │                                    │     */10 collect-game-metrics  (docker run --name)
-        └──────────────┬─────────────────────┤     0 *  fleet-report          (docker run --name)
-                       │  BOTH contend the    │     5 8  post-fleet-report
-                       ▼  global Mongo lock   │     0 8  mms-inventory
-              ┌─────────────────────┐         │
-              │ hancock 10.0.0.12   │◀────────┘   discord-bot container (long-running):
-              │ MongoDB datastore   │               bot/main.ts → Deno.Command("swamp", ...)
-              │ (db swamp, keeb)    │               cwd /opt/proxmox-manager/swamp
-              └─────────────────────┘
-```
-
-Two authorities, one lock. slate needs its own copy of everything, so deploying
-to it means **syncing the whole world**.
-
-### Every slate pain is a symptom of "slate is a durable authority"
-
-| Symptom (from incident history) | Root cause |
+| Incident class | Root cause |
 |---|---|
-| `deploy-bot` is ~11 steps, **5 of them syncs** (code, bot, binary, secrets, auth) | slate needs its own copy of the world |
-| syncCode `--delete` clobbers `_extension_catalog.db` / `pulled-extensions/` / `.swamp-sources.yaml` | slate holds catalog state |
-| binary update = sync **+ rebuild image + restart** | binary baked into image, not dispatched |
-| `slate-cron-name-wedge` — `docker run --rm --name` blocks all future ticks | crons are hand-rolled Docker wrappers |
-| `leaderboard-frozen` — `timeout 240` kills the datastore push | crons are crontab lines with a guillotine |
-| global-lock contention (laptop run fails a slate tick) | **two** authorities, one Mongo lock |
-| `setup-fleet-report` SSHes crontab lines into `/etc/crontabs/root` | the scheduler lives in Alpine cron |
-| 200-line `fleet-report.sh` doing `swamp data get ... \| awk \| sed \| jq` | reporting bypasses the model layer |
-
-The crons are a shadow orchestrator built out of shell. The whole point of the
-redesign is to delete that shadow.
+| a hung `--rm --name` container blocked every later tick | crons were hand-rolled Docker wrappers |
+| `timeout 240/600` killed the ~7-minute datastore push mid-write | a cold process re-hydrated and re-pushed every tick |
+| orphaned global lock every 10 min; local runs failing ticks | many authorities, one Mongo lock |
+| 12,012 runs left "running" forever | containers killed mid-run never settled their records |
+| `deploy-bot` synced repo + vault + catalog + binary; `--delete` clobbered slate's catalog | slate was a durable authority |
+| 200-line `fleet-report.sh` scraping `swamp data get` text (plus no-op CLI calls) | reporting bypassed the model layer |
 
 ---
 
-## 2. What we're building on (shipped vs. needs-upgrade)
+## 2. As built
 
-Remote execution and worker fleets are real swamp features, but they arrived in
-two waves. **This design is honest about which wave the installed binary
-(`20260206…`) is in**, because the migration phases depend on it.
+```
+                ┌───────────────────────────────────────────────────────┐
+                │  swampctl  10.0.0.163 · vmid 117 · Alpine              │
+                │  swamp serve (OpenRC)  wss://10.0.0.163:9090           │
+                │  TLS (private CA) · token auth · dashboard · MCP        │
+                │  SCHEDULER: collect-game-metrics */10 ·                 │
+                │             post-fleet-report 08:05 · weekly report    │
+                │  own SSH key (trusted by every PXE VM via the overlay) │
+                └──────▲───────────────▲──────────────────▲─────────────┘
+          worker dials │ out (wss+h2)  │ --server          │ --server
+            ┌──────────┴─────────┐  ┌──┴───────────────┐  ┌┴───────────────────┐
+            │ worker pool        │  │ discord-bot      │  │ laptop             │
+            │ worker-01 (118) …  │  │ (slate, vmid 100)│  │ . swampctl.env     │
+            │ pool=homelab,      │  │ thin client as   │  │ admin token        │
+            │ vm=<name>          │  │ user:discord-bot │  │                    │
+            └────────────────────┘  └──────────────────┘  └────────────────────┘
+                          state for everyone:
+                ┌──────────────────────────────────────┐
+                │ hancock 10.0.0.12 — Mongo datastore  │
+                │ (db swamp, tenant keeb, namespace     │
+                │  proxmox-manager) + Prometheus/Loki/  │
+                │  Grafana                              │
+                └──────────────────────────────────────┘
+```
 
-| Capability | In installed binary? | Notes |
+- **One authority.** swampctl holds the warm repo checkout, the vault, the
+  extension catalog and the datastore cache. Clients (bot, laptop) run commands
+  *on* it. There is no lock contention between scheduled work and humans.
+- **Schedules are workflow YAML** (`trigger.schedule`). Serve never overlaps a
+  workflow with itself, so the `--name`/`timeout` wrappers have no job left.
+- **Workers are repo-less.** A worker VM has a swamp binary, the CA, an
+  enrollment token, a server token and a stable `--cache-dir`. Vault reads and
+  data writes proxy back to swampctl.
+- **slate runs only the bot.** Stock Alpine crontab; no repo, datastore, vault or
+  SSH keys. The bot container mounts its code and the swamp-club credential.
+
+---
+
+## 3. Components
+
+| Piece | Where | What it is |
 |---|---|---|
-| `swamp serve` with scheduled execution (on by default; `--no-schedule` to disable) | ✅ yes | `ScheduledExecutionService`; needs `HOME` set in the service unit or pulled extensions fail with "Unknown model type" |
-| `trigger.schedule` / `trigger.inputs` in workflow YAML | ✅ yes | |
-| Webhook triggers | ✅ yes | |
-| `swamp worker connect` with `--label`, `--cache-dir` | ✅ yes | labeled workers, stable machine id |
-| `swamp worker token` / `swamp worker list` | ✅ yes | |
-| **Fleet tokens** (`--max-enrollments N\|unlimited`, auto `fleet=` label) | ❌ **no** | needs binary upgrade |
-| **`swamp worker queue`** / elastic queueing / scale-from-zero | ❌ **no** | needs binary upgrade |
-| **Drain policies** (`--idle-timeout`, `--max-dispatches`, SIGTERM 300s grace) | ❌ **no** | needs binary upgrade |
-| Placement `queueTimeout`, `swamp worker daemon` | ❌ **no** | needs binary upgrade |
-
-**Consequence for the plan:** Phase 1 (orchestrator + scheduler + one labeled
-worker) is buildable on today's binary. Phases 2–3 (fleet token, scale-from-zero)
-require a binary upgrade first — which reclassifies "update swamp" from chore to
-explicit prerequisite, tracked as its own phase.
-
-Reference: the worker-fleets manual lives in the swamp-club site repo under
-`content/manual/explanation/worker-fleets.md` and `content/manual/how-to/worker-fleets/`.
+| `@keeb/swamp/controller` | `swamp/local-models/extensions/models/swamp_controller.ts`, definition `swamp-controller` | `installRuntime`, `installBinary`, `syncRepo`, `configureServe`, `mintToken`, `mintWorkerToken`, `sshIdentity`, `authorizeKey`, `status` |
+| `@keeb/swamp/worker` | `swamp_worker.ts`, definition `swamp-workers` (one per pool, a resource per VM) | `enroll`, `drain` |
+| shared host lib | `lib/swamp_host.ts` | glibc-beside-musl runtime + binary push, used by both, so controller and workers can't drift |
+| workflows | `swamp/workflows/` | `create-alpine-vm` (building block), `create-swamp-controller`, `bootstrap-swamp-controller`, `create-swamp-worker`, `remove-swamp-worker`, `worker-smoke`, `authorize-controller-key`, `detach-pxe-persistence` |
+| grants | `swamp/grants/discord-bot.yaml` | the bot's scoped principal |
+| reports | `local-models/extensions/reports/fleet_report.ts` | `@keeb/fleet-report`, rendered by every metrics tick, posted daily to #clankers |
+| monitoring | `@keeb/monitoring/hub syncTargets` | dynamic Prometheus `fleet.json` file_sd from each tick's `fleet.sync` |
 
 ---
 
-## 3. Target architecture
+## 4. Decisions
 
-```
-                 ┌──────────────────────────────────────────────┐
-                 │  ORCHESTRATOR — swamp serve on hancock         │
-                 │  (always-on box; already holds Mongo + Grafana)│
-                 │                                                │
-                 │  repo · datastore · vault · catalog · locks ·  │
-                 │  SCHEDULER · webhook triggers · audit · tokens │
-                 └───▲───────────────▲────────────────▲───────────┘
-   ws+h2, worker-    │               │ trigger.schedule│ swamp CLI --server
-   initiated,        │               │ (in workflow    │ (SWAMP_SERVE_URL)
-   outbound          │               │  YAML)          │
-             ┌───────┴────────┐  ┌───┴─────────────┐  ┌┴───────────────────┐
-             │ WORKER FLEET   │  │ SCHEDULED WORK  │  │ discord-bot         │
-             │ = the VM fleet │  │ collect-game-   │  │ = thin client       │
-             │ one fleet token│  │ metrics,        │  │ discord.js + swamp  │
-             │ baked in gold  │  │ fleet-report =  │  │ binary in --server  │
-             │ image; each VM │  │ trigger.schedule│  │ mode; only          │
-             │ self-enrolls,  │  │ workflows,      │  │ DISCORD_TOKEN in env│
-             │ labeled        │  │ per-VM steps    │  └─────────────────────┘
-             │ fleet=game-... │  │ PLACED on fleet │
-             └────────────────┘  └─────────────────┘
-```
+### D1 — The orchestrator is a dedicated VM, not hancock *(deviates)*
+**Built:** swampctl, a stateful Alpine VM on keeb-dev-02 (8G/4c/40G), rebuilt
+from nothing by `create-swamp-controller`.
+**July proposal:** run serve on hancock next to Mongo.
+**Why the change:** the orchestrator should be disposable compute built by the
+same automation it runs, not another service on the physical box that holds the
+datastore. Cost: keeb-dev-02 auto-starts nothing after power loss, so swampctl
+(and worker-01) are now on the restart list.
 
-- **Orchestrator** is the sole durable authority. One lock owner. One place that
-  holds repo/vault/catalog/secrets.
-- **VMs are workers.** They carry no repo, no vault, no catalog, no baked binary
-  — "a binary, a token, and a URL." Dispatched code and every data write proxy
-  home.
-- **Scheduled work is declarative** (`trigger.schedule`), owned by the
-  orchestrator's scheduler — no crontab, no `docker run --name`, no `timeout`.
-- **The bot is a thin client** pointed at the orchestrator via `--server`.
+### D2 — Workers are a dedicated elastic pool *(partially built)*
+**Built:** `create-swamp-worker` makes a worker from nothing in ~70s;
+`remove-swamp-worker` drains it, parks it, or destroys it behind an approval gate
+that shows the vmid. One fleet enrollment token (`homelab-pool`, unlimited
+enrollments, bound label `pool=homelab`); each worker adds `vm=<name>`.
+**Not built:** baking enrollment into the gold image so every PXE VM is a worker.
+Game VMs are not workers.
 
-### Why this is worth doing (beyond deleting incidents)
+### D3 — Scheduled work is `trigger.schedule` *(built)*
+`collect-game-metrics` (`*/10`), `post-fleet-report` (`5 8 * * *` UTC) and
+`weekly-activity-report` (`5 12 * * *`) run on serve. `fleet-report` folded into
+`collect-game-metrics` as a report; `mms-inventory` (its image had been missing
+for months) and `setup-fleet-report` were deleted.
 
-§1 frames the change as *removing pain*. The affirmative value — what a fleet
-positively buys this repo — is three things, and it is worth naming which of
-them actually apply so we don't import a rationale that isn't real here:
+### D4 — Per-VM work is placed, not SSH'd *(not built)*
+Routine per-VM steps (game metrics, game start/stop) still SSH from where the
+step runs — now swampctl, using its own key, which is in the PXE overlay so new
+VMs trust it. Placement works (`worker-smoke` dispatches `fleet.sync` to a pool
+worker) but needs D2's "game VM is a worker" before game steps can run on their
+own box.
 
-1. **Compute location decoupled from state location.** The step that reads a
-   game's player count runs *on that game's VM*; the datastore still lives at the
-   orchestrator. Work happens where it physically wants to be (the box with the
-   game, the disk, the mount) while state stays central.
-2. **Fan-out output is durable, versioned swamp data** — not ephemeral shell in
-   a cron. Metrics and audit accumulate as queryable model data, which is the
-   `swamp data get`/`list` idiom this repo already runs on.
-3. **Elastic capacity** — idle VMs are free workers; booting one adds capacity
-   (D5, §6).
+### D5 — Scale-from-zero *(not built)*
+Pool capacity is added and removed by workflow, not by demand. The next step is a
+reconcile loop: watch `swamp worker queue` and boot/park pool VMs.
 
-**What does *not* apply:** egress multiplexing (many workers = many source IPs
-against a per-IP rate limit) is a real fleet win in repos that scrape rate-limited
-third parties — it is **not** a reason here. The Proxmox API is a single internal
-endpoint; our reason for many workers is compute-location and elastic capacity,
-not IP spread.
+### D6 — The bot is a thin client *(built, interim form)*
+The bot's `swamp` calls run on swampctl as `user:discord-bot`: read anything; run
+only game workflows and `sync-fleet`; `create-*`/`delete-*`/`remove-*`/`deploy-*`
+explicitly denied. The webhook/MCP form (no long-running process shelling out)
+is still later.
 
----
+### D7 — Drain grace *(open)*
+`drain` stops the OpenRC service (in-flight dispatches finish). No explicit grace
+or `--idle-timeout` is configured yet.
 
-## 4. Design decisions (the deliberate part)
+### D8 — Pin single-resource work *(principle stands)*
+`fleet.sync` (one Proxmox API) and the infinity COW pipeline (one disk) must not
+fan out. With placement, pin them by label rather than spreading them across the
+pool.
 
-Each decision states the choice, the alternatives, and why — so future changes
-argue against a recorded rationale instead of re-deriving from scratch.
-
-### D1 — Orchestrator lives on hancock
-**Choice:** run the single `swamp serve` on hancock (`10.0.0.12`).
-**Alternatives:** keeb-dev-02 (the auth root); slate itself.
-**Why:** hancock is a separate always-on physical box already holding the Mongo
-datastore and Grafana. keeb-dev-02 has nothing auto-start on it (per the
-power-outage runbook) and would make the orchestrator as fragile as the laptop.
-The orchestrator must outlive any single workstation.
-**Cost:** hancock becomes more load-bearing; its `swamp serve` unit must pin
-`HOME` (else pulled `@keeb/*` extensions fail to load on scheduled runs).
-
-### D2 — The VM fleet IS the worker fleet, provisioned by the gold image
-**Choice:** one `fleet=game-servers` (and similar) fleet token, baked into the
-gold image (vmid 109) so every PXE'd VM self-enrolls on boot.
-**Alternatives:** per-VM tokens (one token per machine); no workers, keep SSH.
-**Why:** per-VM tokens reintroduce the provisioning ceremony fleets exist to
-kill. Baking enrollment into the gold image means the population of workers is,
-by construction, the population of VMs — the two "fleets" converge with zero
-per-machine config.
-**Blocked on:** fleet tokens (`--max-enrollments`) — needs binary upgrade (§2).
-
-### D3 — Scheduled work is `trigger.schedule`, never crontab
-**Choice:** `collect-game-metrics`, `fleet-report`, `post-fleet-report`,
-`mms-inventory` become workflows with a `trigger.schedule` block, run by the
-orchestrator scheduler.
-**Alternatives:** keep the Alpine crontab; use host systemd timers.
-**Why:** every cron incident (name-wedge, timeout-kills-push, drifted crontab,
-SSH-injected install) is a property of running the scheduler as shell on slate.
-Moving it into the orchestrator deletes the entire class. The schedule becomes
-versioned, in-repo, and lock-serialized.
-
-### D4 — Per-VM work is *placed*, not SSH'd
-**Choice:** steps that must run on a specific VM use placement `labels:` and run
-in-process on that VM's worker. Retire `testVmSsh exec` / `sshExec` for these
-paths.
-**Alternatives:** keep SSHing from the orchestrator into each box.
-**Why:** placement is the mechanism that makes "the fleet member is the compute"
-expressible. Game metrics collected on the game VM; no guest-agent IP dance, no
-tee-to-`/tmp`-then-cat-back. Data writes proxy home to the one datastore.
-**Note:** ad-hoc SSH (`ssh/host`) stays for genuinely out-of-band ops
-(bootstrap, a box with no worker yet). Placement replaces the *routine* per-VM
-steps, not all SSH.
-
-### D5 — Idle VMs are scale-from-zero workers
-**Choice:** a stopped VM is a worker that isn't connected. Steps placed on it
-**queue** (with `queueTimeout: 0` where an external actor guarantees a boot)
-until the VM comes up and its worker enrolls.
-**Alternatives:** fail-fast if the VM is down; keep all VMs running.
-**Why:** the dataflow snapshot shows 7 of 10 VMs `stopped`. Idle workers cost
-nothing because they aren't connected; the queue absorbs the boot gap. This is
-the elastic-capacity model the architecture has implicitly wanted.
-**Blocked on:** elastic queueing / `swamp worker queue` — needs upgrade (§2).
-
-### D6 — The bot is a thin `--server` client (interim), webhook later
-**Choice (now):** the bot stays a Deno process but its `swamp` calls run in
-`--server` mode against the orchestrator; container drops the repo/vault mounts
-and holds only `DISCORD_TOKEN`.
-**Choice (later):** Discord interactions POST to a webhook trigger; the
-long-running bot process largely disappears.
-**Why:** the bot is the one genuinely long-lived, event-driven actor — not a
-scheduled workflow. The `--server` move removes its fat-client-ness immediately
-and cheaply; the webhook rearchitecture is a larger lift deferred until the
-foundation is proven.
-
-### D7 — Grace period is 5 minutes, not 30
-**Choice:** worker drain grace (SIGTERM → finish in-flight → exit 0) is 300s.
-**Why:** a step may be a minecraft start/stop that legitimately takes minutes. A
-30s window kills steps mid-execution and loses results — the same failure shape
-as the old `timeout 240`. The 5-minute grace is the well-behaved replacement.
-
-### D8 — Placement over fan-out for single-endpoint / single-disk work
-**Choice:** work that funnels through one shared resource is **pinned by label to
-one worker**, never fanned out across the fleet.
-**Applies to:** `fleet.sync` (hits the *single* Proxmox node API,
-`GET /nodes/keeb-dev-02/qemu` — a list call against one endpoint); the **infinity
-modpack COW pipeline** (single-disk copy-on-write on one VM).
-**Why:** fanning these out multiplies contention on one spindle / one API for
-zero gain — parallelism where the bottleneck is a shared resource, not swamp
-inputs. Elastic queueing makes pinning *safe*: if the target worker is briefly
-down (reboot, remount) the step **queues** for it instead of running in the wrong
-place or failing. The pin becomes a correctness constraint (a step *cannot*
-dispatch where the resource isn't), not a manual restart.
-**Rule of thumb:** fan out the CPU/Claude/independent-per-VM half; *place* the
-I/O-bound / single-endpoint half. Keep the two shapes separate.
+### Decisions the July proposal didn't anticipate
+- **swamp on Alpine needs real glibc.** `gcompat` lacks `__res_init`; sgerrand's
+  glibc segfaults. Debian `libc6` + `libgcc-s1` go into
+  `/usr/lib/x86_64-linux-gnu` (musl never searches it) and
+  `/lib64/ld-linux-x86-64.so.2` points there.
+- **Disk installs must detach PXE NFS.** setup-alpine copied the overlay's NFS
+  mounts (TrueNAS `pxe-data/<host>` over `/home`, `/var/lib/docker`) onto the
+  disk; serve's SQLite on NFS blocked in D-state. `alpineInstaller.install
+  pxePersistence=detach` (used by `create-alpine-vm`). Existing VMs are left as
+  they are by decision.
+- **NAS-backed VM state was evaluated and dropped.** NFS to TrueNAS measured
+  56 fsync/s, 341 random IOPS, 32 MB/s writes (1Gbps link, HDD RAIDZ1) against
+  local disk's 577 fsync/s, 93.7k IOPS, 1.35 GB/s.
+- **TLS from a private CA** minted on swampctl (`/etc/swamp/tls`, reissued when
+  SANs change). Clients trust it via `SWAMP_CA_CERT`/`DENO_CERT`; the CA is
+  published in `swamp-controller/serve.caPem`.
+- **Token methods go through serve** once an admin token exists (≈1s); over SSH
+  on first boot a cold CLI pays a ~5-minute datastore hydration.
+- **The vault is per host** (`local_encryption`). Secrets created on the laptop
+  are not on swampctl — mint them through serve. `syncRepo` merges vault files
+  additively and never deletes.
+- **Prometheus discovery is dynamic.** Every metrics tick rewrites `fleet.json`
+  with each running VM whose node-exporter answers. Building it exposed that the
+  Prometheus container had never mounted its targets directory, so no node had
+  been scraped at all; that is fixed in hancock's compose.
 
 ---
 
-## 5. Component-by-component: what changes
+## 5. Operating it
 
-| Component today | Fate under this design |
+| Task | Command |
 |---|---|
-| `deploy-bot` (11 steps, 5 syncs) | **Gutted.** No repo/vault/auth/catalog/binary on slate → `sync-code`, `sync-bot`, `sync-binary`, `sync-secrets`, `sync-auth`, `build-image` have nothing to sync. Deploy = orchestrator has new code; workers pull per-dispatch. |
-| `swampRepo`, `slateDocker` models | Mostly obsolete; retained only if the bot container image still needs building. |
-| Alpine crontab + `setup-fleet-report` | **Deleted.** Replaced by `trigger.schedule` in workflow YAML. |
-| `fleet-report.sh` (200 lines of `awk\|sed\|jq`) | **Deleted.** Report reads `swamp worker list` / `worker queue` + fleet data models (model layer, per CLAUDE.md rules). |
-| `collect-game-metrics` per-server steps | Per-VM step **placed** on `fleet=game-servers`; runs on the box. |
-| `testVmSsh exec` in routine workflows | Replaced by placement (D4); `ssh/host` kept for bootstrap only. |
-| discord-bot container | Thin `--server` client (D6); only `DISCORD_TOKEN` in env. |
-| Global-lock contention | Gone — orchestrator is the sole authority; laptop is just a client. |
+| Point the laptop at the orchestrator | `. ~/.config/swamp/swampctl.env` |
+| Ship repo edits | `swamp behavior run swamp-controller syncRepo` (workflows hot-reload) |
+| Ship model/report code changes | `syncRepo`, then **locally** `swamp behavior run swamp-controller configureServe` (restarts serve) |
+| New swamp binary on the controller | `swamp workflow run bootstrap-swamp-controller` |
+| Rebuild the controller from nothing | `swamp workflow run create-swamp-controller`, then `mintToken` for `keeb` |
+| Add / remove capacity | `swamp workflow run create-swamp-worker --input vmName=worker-NN` · `remove-swamp-worker --input vmName=… [--input destroy=true]` |
+| Prove the pool | `swamp workflow run worker-smoke` · `swamp worker list` · `swamp worker verify` |
+| Health | `swamp behavior run swamp-controller status` · `swamp workflow schedule list` · `swamp run history --active` |
+| Give the controller SSH to a host | `swamp workflow run authorize-controller-key` (locally), then `deploy-apkovl` |
+| Redeploy the bot | `swamp workflow run deploy-bot` (through serve) |
+
+**After a power loss:** start swampctl (117) and worker-01 (118). Serve starts on
+boot; workers reconnect on boot.
 
 ---
 
-## 6. Scale-from-zero flow (chat-driven boot)
+## 6. Still open
 
-The concrete payoff of D2+D5, once the fleet-token/queue binary lands:
-
-```
-  player: !start atm10
-        │
-        ▼
-  bot (--server) → orchestrator: run start-atm10 workflow
-        │
-        ▼
-  step "run-minecraft"  labels{fleet: atm10-pool}  queueTimeout: 0
-        │  no worker connected (VM is stopped) → step QUEUES
-        ▼
-  step "boot-vm"  fleet.start(atm10)   ← runs on orchestrator/loopback
-        │
-        ▼
-  VM boots → gold-image-baked worker dials home → enrolls, labeled fleet=atm10-pool
-        │  orchestrator evaluates queue on enrollment event (no polling)
-        ▼
-  queued "run-minecraft" step DISPATCHES immediately, in-process on atm10
-```
-
-Stopped VMs are free capacity. Booting one is how you add a worker.
+1. **Game VMs as workers** (D2 + D4): bake the fleet token into the gold image,
+   then place per-VM game steps on their own box and retire routine SSH.
+2. **Reconcile loop** (D5): demand from `swamp worker queue`, supply from
+   `swamp worker list`, actuators `fleet.start`/`fleet.stop`; a scheduled tick
+   plus webhook fast-paths.
+3. **Bot via webhook/MCP** instead of a process shelling out to the CLI (D6).
+4. **Drain policy** — `--idle-timeout` / grace for pool workers (D7).
+5. **Interrupted runs** — the Mongo datastore has no atomic control-plane store,
+   so serve won't auto-continue a run cut off by a restart (`swamp workflow
+   recover`).
+6. **Retired data** — the `fleet-report` namespace (~185k files, 8.4GB blobs) is
+   unread and awaiting a drop decision.
 
 ---
 
-## 7. Constraints & open questions
+## 7. Scorecard
 
-- **C1 — Token distribution is out-of-band.** Workers are repo-less and resolve
-  the enrollment token from CLI/env, *not* from `proxmox-vault` (vault-based
-  resolution is a planned swamp enhancement, not yet shipped). So the fleet
-  token must reach each VM via cloud-init / gold-image bake / a host secret —
-  distributed by something other than swamp vault. **Open:** where exactly does
-  the gold image read the token from, and how is it rotated?
-- **C2 — Binary upgrade is a hard gate for Phase 2+.** Fleet tokens, queueing,
-  and drain policies are not in `20260206…`. **Open:** upgrade the orchestrator
-  and the gold-image worker binary together; confirm the version that has all of
-  `--max-enrollments`, `worker queue`, `--idle-timeout`.
-- **C3 — hancock as SPOF.** One orchestrator = one failure domain. **Open:** is
-  single-orchestrator acceptable, or do we want the datastore to survive an
-  orchestrator restart cleanly (it should — state is in Mongo, but confirm
-  scheduler/lease recovery on restart)?
-- **C4 — HOME in the service unit.** `swamp serve`'s own help warns pulled
-  extensions fail without `HOME` set. Must be in the systemd unit on hancock.
-- **C5 — TLS / exposure.** Workers dial the orchestrator over `wss://`.
-  hancock's serve endpoint needs TLS (`--cert-file`/`--key-file`) and possibly
-  `--trusted-hosts` / `SWAMP_SERVE_EXTRA_HEADERS` if fronted by a tunnel.
-  **Open:** cert story on the internal network.
-- **C6 — Bot event-loop vs. worker.** The bot is long-running and event-driven;
-  it is a *client*, not a worker. Confirm we don't conflate the two (the bot
-  should not be `worker connect`).
+- ✂ slate crontab and every `docker run --name … timeout` wrapper
+- ✂ `fleet-report.sh`, `post-fleet-report.sh`, `setup-fleet-report`, `zzz-cron-run`, `mms-inventory`
+- ✂ the repo, vault, catalog and SSH keys on slate (≈3GB removed); `deploy-bot` ships only the bot
+- ✂ lock contention between scheduled work and humans
+- ✂ 12,012 orphaned run records
+- ✔ every new VM appears in Prometheus, Loki and the dashboards with no registration
+- ✔ the fleet report is rendered from model data and posted by a model method
+- ✔ worker capacity is created and destroyed by workflow in about a minute
 
 ---
 
-## 8. Migration — phased, each phase independently valuable
+## 8. Further reading
 
-**Phase 0 — Prereq: binary upgrade.** Upgrade swamp on the orchestrator host and
-in the gold image to a build that has fleet tokens + `worker queue` + drain
-flags (C2). Verify with `swamp worker queue --help` and `worker token create
---max-enrollments`. *Gate for Phases 3–4.*
-
-**Phase 1 — Stand up the orchestrator (additive, no removal).** Run `swamp serve`
-on hancock (HOME pinned, TLS). Points at the existing shared datastore. Nothing
-else changes; everything keeps working. Prove the endpoint with one manual
-`swamp workflow run --server`.
-
-**Phase 2 — Move one schedule.** Convert `fleet-report` to a `trigger.schedule`
-workflow on the orchestrator; disable the slate fleet-report cron. Lowest-risk
-single cron; immediately kills name-wedge + timeout for that job. Prove the
-pattern, then migrate `collect-game-metrics`, `mms-inventory`, `post-fleet-report`.
-
-**Phase 3 — Enroll the fleet.** Bake the `fleet=game-servers` token into the gold
-image; VMs self-enroll as labeled workers (D2). Re-express `collect-game-metrics`
-per-VM steps as *placed* steps (D4). Retire routine `testVmSsh exec`.
-
-**Phase 4 — Scale-from-zero.** Wire the chat-driven queue-then-boot flow (§6) for
-one game VM as a proof of concept, then generalize. Add `--idle-timeout` for
-auto-drain of idle workers.
-
-**Phase 5 — Thin the bot & gut deploy-bot.** Repoint the bot to `--server`, drop
-its repo/vault mounts (D6). Delete the sync-the-world half of `deploy-bot`,
-`fleet-report.sh`, `setup-fleet-report`, and the Alpine crontab.
-
----
-
-## 9. What gets deleted (the scorecard)
-
-If this design lands fully:
-
-- ✂ 6 of `deploy-bot`'s ~11 steps (all the syncs + image build)
-- ✂ `setup-fleet-report` workflow (SSH-injected crontab)
-- ✂ `fleet-report.sh` (200-line shell report)
-- ✂ the entire Alpine crontab on slate + every `docker run --name` wrapper
-- ✂ `swampRepo` / `slateDocker` (unless kept for bot image build)
-- ✂ routine `testVmSsh exec` steps
-- ✂ global-lock contention as a failure mode
-- ✂ the whole "update binary = sync + rebuild + restart" ritual
-
-…and the corresponding incident classes stop being possible by construction.
-
----
-
-## 10. Further reading
-
-- swamp manual — `content/manual/explanation/worker-fleets.md`,
-  `content/manual/how-to/worker-fleets/{docker,docker-compose,kubernetes,scale-from-zero}.md`
-  (in the swamp-club site repo)
-- swamp design — `design/remote-execution.md` (orchestrator/worker model)
-- [sync-fleet-dataflow.md](./sync-fleet-dataflow.md) — how the VM fleet is
-  synced today
-- [../CLAUDE.md](../CLAUDE.md) — current slate/deploy/cron mechanics
+- swamp design: `~/git/swamp/design/enablers/remote-execution.md`,
+  `design/primitives/serve.md`, `design/primitives/workflows.md`
+- [sync-fleet-dataflow.md](./sync-fleet-dataflow.md) — how the VM fleet is synced
+- [../CLAUDE.md](../CLAUDE.md) — commands and operational facts
