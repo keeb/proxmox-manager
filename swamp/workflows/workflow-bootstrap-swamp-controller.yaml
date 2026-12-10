@@ -1,0 +1,42 @@
+id: 5c0e2a51-7f0b-4c55-9a8e-2b8f7d6c1e10
+name: bootstrap-swamp-controller
+description: >-
+  Make swampctl the control plane: real glibc beside musl (Debian libc6 +
+  libgcc-s1 in /usr/lib/x86_64-linux-gnu — gcompat lacks __res_init, sgerrand
+  segfaults), the swamp binary, repo source dirs, then swamp serve under
+  OpenRC. Idempotent — rerun to ship a new binary or new workflows/models;
+  the runtime step is skipped once glibc is in place.
+tags:
+  role: control-plane
+jobs:
+  - name: bootstrap
+    steps:
+      - name: runtime
+        task:
+          type: model_method
+          modelIdOrName: swamp-controller
+          methodName: installRuntime
+      - name: binary
+        task:
+          type: model_method
+          modelIdOrName: swamp-controller
+          methodName: installBinary
+        dependsOn:
+          - step: runtime
+            condition: { type: succeeded }
+      - name: sync-repo
+        task:
+          type: model_method
+          modelIdOrName: swamp-controller
+          methodName: syncRepo
+        dependsOn:
+          - step: binary
+            condition: { type: succeeded }
+      - name: serve
+        task:
+          type: model_method
+          modelIdOrName: swamp-controller
+          methodName: configureServe
+        dependsOn:
+          - step: sync-repo
+            condition: { type: succeeded }

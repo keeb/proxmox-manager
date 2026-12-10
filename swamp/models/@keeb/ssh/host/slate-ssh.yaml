@@ -1,0 +1,10 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.05.14.1
+id: 712f83b0-c548-4b88-afbf-5b388c8bd1a0
+name: slate-ssh
+version: 1
+tags: {}
+globalArguments:
+  host: '${{ data.latest("fleet", "slate").attributes.ip }}'
+  user: root
+methods: {}

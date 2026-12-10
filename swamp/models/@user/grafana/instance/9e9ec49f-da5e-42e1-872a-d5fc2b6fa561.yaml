@@ -1,0 +1,9 @@
+type: '@keeb/grafana/instance'
+typeVersion: 2026.03.05.1
+id: 9e9ec49f-da5e-42e1-872a-d5fc2b6fa561
+name: grafanaHub
+version: 1
+tags: {}
+globalArguments:
+  # authless (anonymous Admin); .lan resolves on slate, .local does not
+  grafanaUrl: 'http://grafana.treehouse.lan'

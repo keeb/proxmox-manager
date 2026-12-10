@@ -1,0 +1,10 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.05.14.1
+id: b7dc3e73-aaa2-4e4f-9dde-ca16c5b6138e
+name: remote-desktop-ssh
+version: 1
+tags: {}
+globalArguments:
+  host: '${{ data.latest("fleet", "remote-desktop").attributes.ip }}'
+  user: root
+methods: {}

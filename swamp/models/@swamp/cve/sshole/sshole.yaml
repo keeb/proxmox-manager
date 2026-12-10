@@ -1,0 +1,8 @@
+type: '@swamp/cve/sshole'
+typeVersion: 2026.11.05.2
+id: c82f0422-9995-4a05-82ee-ad7e1d0502d8
+name: sshole
+version: 1
+tags: {}
+globalArguments: {}
+methods: {}

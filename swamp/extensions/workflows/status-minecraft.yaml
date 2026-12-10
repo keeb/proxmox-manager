@@ -1,0 +1,38 @@
+id: b1dc5f5d-baec-4b33-818a-59df0501469b
+name: status-minecraft
+description: Minecraft server status (player count and names) via its per-server behavior.
+inputs:
+  properties:
+    server:
+      type: string
+      description: Per-server Minecraft behavior (e.g. evolution-minecraft)
+    vmName:
+      type: string
+      description: Fleet VM the server runs on
+  required: [server, vmName]
+jobs:
+  - name: main
+    steps:
+      - name: auth
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+      - name: lookup-vm
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: lookup
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+        dependsOn:
+          - step: auth
+            condition: { type: succeeded }
+      - name: check-status
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.server }}
+          methodName: status
+        dependsOn:
+          - step: lookup-vm
+            condition: { type: succeeded }

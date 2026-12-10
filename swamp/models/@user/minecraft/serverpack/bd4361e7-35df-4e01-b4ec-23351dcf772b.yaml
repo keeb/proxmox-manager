@@ -1,0 +1,13 @@
+type: '@keeb/minecraft/serverpack'
+typeVersion: 2026.05.16.1
+id: bd4361e7-35df-4e01-b4ec-23351dcf772b
+name: infinityServerPack
+version: 1
+tags: {}
+globalArguments:
+  sshHost: '${{ data.latest("fleet", "infinity").attributes.ip }}'
+  sshUser: root
+  serverParent: /root
+  linkName: game
+  stagingDir: /tmp/serverpacks
+methods: {}

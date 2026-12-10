@@ -1,0 +1,57 @@
+id: e85aaef3-20fd-4cf9-b255-e9cf895d4066
+name: start-minecraft
+description: >-
+  Start a Minecraft server: boot its VM (waits for an IP), start the server in
+  tmux via its per-server behavior, annotate Grafana. Driven by the bot's
+  `!start <vm>` with server = the discovered behavior.
+inputs:
+  properties:
+    server:
+      type: string
+      description: Per-server Minecraft behavior (e.g. evolution-minecraft) — it holds tmux session, dirs, script, log path
+    vmName:
+      type: string
+      description: Fleet VM the server runs on
+    annotate:
+      type: boolean
+      default: true
+      description: Write the Grafana annotation (reboot-minecraft turns this off and writes its own)
+  required: [server, vmName]
+jobs:
+  - name: main
+    steps:
+      - name: auth
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+      - name: ensure-vm-running
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: start
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+        dependsOn:
+          - step: auth
+            condition: { type: succeeded }
+      - name: start-minecraft
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.server }}
+          methodName: startMinecraftServer
+        dependsOn:
+          - step: ensure-vm-running
+            condition: { type: succeeded }
+      - name: annotate
+        guard: ${{ !inputs.annotate }}
+        task:
+          type: model_method
+          modelIdOrName: grafanaHub
+          methodName: createAnnotation
+          inputs:
+            tags: '["game", "start", "${{ inputs.vmName }}"]'
+            text: '${{ inputs.vmName }} started'
+        dependsOn:
+          - step: start-minecraft
+            condition: { type: succeeded }

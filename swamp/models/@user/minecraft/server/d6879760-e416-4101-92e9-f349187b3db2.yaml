@@ -1,0 +1,14 @@
+type: "@keeb/minecraft/server"
+typeVersion: 2026.02.16.1
+id: d6879760-e416-4101-92e9-f349187b3db2
+name: allthemonsMinecraft
+version: 1
+tags: {}
+globalArguments:
+  sshHost: '${{ data.latest("fleet", "allthemons").attributes.ip }}'
+  sshUser: root
+  tmuxSession: mons
+  serverDir: ~/mons
+  startScript: ./startserver.sh
+  logPath: ~/mons/logs/latest.log
+  serverName: allthemons

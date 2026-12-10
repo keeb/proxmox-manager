@@ -1,0 +1,9 @@
+type: '@john/tailscale-device'
+typeVersion: 2026.02.28.1
+id: 5ed5fd06-8260-40ad-8bbc-09dd3910cb67
+name: tailscaleDevice
+version: 1
+tags: {}
+globalArguments:
+  tailnet: '-'
+  apiKey: '${{ vault.get("proxmox-vault", "tailscaleApiKey") }}'

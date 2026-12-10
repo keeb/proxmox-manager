@@ -1,0 +1,42 @@
+id: 116ce6df-d753-4113-b0c3-1007da5f72f0
+name: weekly-activity-report
+description: >-
+  Report exactly what ran across the shared datastore over a trailing window —
+  workflow invocations, model method invocations, data versions written, models
+  and workflows created or changed, and the CLI command audit trail — for every
+  namespace under the tenant. Fires daily at 12:05 under swamp serve.
+tags: {}
+trigger:
+  schedule: '5 12 * * *'
+  inputs:
+    days: 7
+inputs:
+  properties:
+    days:
+      type: number
+      default: 7
+      description: Trailing window size in days
+    maxDetail:
+      type: number
+      default: 400
+      description: Per-list cap on itemized detail; aggregate counts stay exact
+jobs:
+  - name: report
+    description: Read every activity ledger in the datastore and write the report
+    steps:
+      - name: activity
+        description: >-
+          Write the activity resource (swamp data get swampActivity window-7d)
+          and its markdown summary
+        task:
+          type: model_method
+          modelIdOrName: swampActivity
+          methodName: report
+          inputs:
+            days: ${{ inputs.days }}
+            maxDetail: ${{ inputs.maxDetail }}
+        dependsOn: []
+        weight: 0
+    dependsOn: []
+    weight: 0
+version: 1

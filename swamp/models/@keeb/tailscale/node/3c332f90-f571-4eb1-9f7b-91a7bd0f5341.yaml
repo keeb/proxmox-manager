@@ -1,0 +1,10 @@
+type: '@keeb/tailscale/node'
+typeVersion: 2026.02.11.1
+id: 3c332f90-f571-4eb1-9f7b-91a7bd0f5341
+name: palworldTailscale
+version: 1
+tags: {}
+globalArguments:
+  sshHost: '${{ data.latest("fleet", "palworld").attributes.ip }}'
+  sshUser: root
+methods: {}

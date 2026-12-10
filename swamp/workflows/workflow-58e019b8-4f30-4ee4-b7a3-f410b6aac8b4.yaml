@@ -1,0 +1,46 @@
+id: 58e019b8-4f30-4ee4-b7a3-f410b6aac8b4
+name: list-infinity-modpacks
+description: List all server-pack installs currently on the infinity VM, marking which one is active. Read with `swamp data get infinityServerPack snapshot`.
+tags: {}
+jobs:
+  - name: main
+    description: Auth, ensure VM running, list installs
+    steps:
+      - name: auth
+        description: Authenticate with Proxmox via keebDev02
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: ensure-vm-running
+        description: Start infinity if stopped (need SSH to inspect)
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: start
+          inputs:
+            vmName: infinity
+        dependsOn:
+          - step: auth
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: list-installed
+        description: Enumerate game-* dirs on the VM
+        task:
+          type: model_method
+          modelIdOrName: infinityServerPack
+          methodName: listInstalled
+        dependsOn:
+          - step: ensure-vm-running
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+version: 1

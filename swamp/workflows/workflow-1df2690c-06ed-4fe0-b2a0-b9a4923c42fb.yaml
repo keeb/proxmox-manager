@@ -1,0 +1,147 @@
+id: 1df2690c-06ed-4fe0-b2a0-b9a4923c42fb
+name: deploy-infinity-modpack
+description: Full pipeline — discover the latest Project Infinity server pack, download it, upload to infinity VM, fork world from active install, stop the running server, swap the active symlink, restart the server, annotate Grafana. Each model method auto-resolves fileId/localPath from the curseforge project resource, so no CEL chaining is needed.
+tags: {}
+jobs:
+  - name: main
+    description: Discover/download/deploy/swap/restart
+    steps:
+      - name: auth
+        description: Authenticate with Proxmox via keebDev02
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: ensure-vm-running
+        description: Start infinity if stopped and resolve its IP
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: start
+          inputs:
+            vmName: infinity
+        dependsOn:
+          - step: auth
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: discover
+        description: Refresh the latest server-pack pointer
+        task:
+          type: model_method
+          modelIdOrName: projectInfinityModpack
+          methodName: discoverLatest
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: download
+        description: Download the latest server pack locally
+        task:
+          type: model_method
+          modelIdOrName: projectInfinityModpack
+          methodName: download
+        dependsOn:
+          - step: discover
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: install
+        description: Upload + unzip the new server pack (reads fileId+localPath from the curseforge project resource)
+        task:
+          type: model_method
+          modelIdOrName: infinityServerPack
+          methodName: install
+        dependsOn:
+          - step: ensure-vm-running
+            condition:
+              type: succeeded
+          - step: download
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: warn-shutdown
+        description: Broadcast a 30s warning to current players
+        task:
+          type: model_method
+          modelIdOrName: infinityMinecraft
+          methodName: warnShutdown
+          inputs:
+            seconds: 30
+        dependsOn:
+          - step: install
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: true
+      - name: stop-server
+        description: Stop the currently running Minecraft server (server only, not the VM)
+        task:
+          type: model_method
+          modelIdOrName: infinityMinecraft
+          methodName: stopMinecraftServer
+        dependsOn:
+          - step: warn-shutdown
+            condition:
+              type: completed
+        weight: 0
+        allowFailure: false
+      - name: fork-state
+        description: Copy world + admin state from the active install into the new install (now safe — server is stopped)
+        task:
+          type: model_method
+          modelIdOrName: infinityServerPack
+          methodName: forkState
+        dependsOn:
+          - step: stop-server
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: activate
+        description: Atomically swap ~/game to point at the new install (bootstraps if ~/game is still a real dir)
+        task:
+          type: model_method
+          modelIdOrName: infinityServerPack
+          methodName: activate
+        dependsOn:
+          - step: fork-state
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: start-server
+        description: Start the Minecraft server using the new install
+        task:
+          type: model_method
+          modelIdOrName: infinityMinecraft
+          methodName: startMinecraftServer
+        dependsOn:
+          - step: activate
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: annotate
+        description: Create Grafana annotation
+        task:
+          type: model_method
+          modelIdOrName: grafanaHub
+          methodName: createAnnotation
+          inputs:
+            tags: '["deploy", "modpack", "infinity"]'
+            text: 'infinity modpack deployed'
+        dependsOn:
+          - step: start-server
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: true
+    dependsOn: []
+    weight: 0
+version: 1

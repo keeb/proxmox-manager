@@ -1,0 +1,82 @@
+id: 1d6e9b3a-7c24-4f58-a0b1-8e5c3f9a2d67
+name: remove-swamp-worker
+description: >-
+  Scale the pool down by one: drain the worker (in-flight dispatches finish,
+  service stops), then either park the VM (stop — keeps disk + enrollment
+  identity, `create-swamp-worker` or fleet.start brings it back) or destroy
+  it. Destroy is gated by a manual approval showing the vmid it will delete.
+inputs:
+  properties:
+    vmName:
+      type: string
+    destroy:
+      type: boolean
+      default: false
+  required: [vmName]
+jobs:
+  - name: remove
+    steps:
+      - name: is-worker
+        description: Refuse to touch a VM that isn't an enrolled pool worker
+        task:
+          type: assert
+          expr: data.latest("swamp-workers", inputs.vmName).attributes.vmName == inputs.vmName
+          message: not a swamp-workers VM — refusing to drain/stop/delete it
+      - name: auth
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+        dependsOn:
+          - step: is-worker
+            condition: { type: succeeded }
+      - name: drain
+        task:
+          type: model_method
+          modelIdOrName: swamp-workers
+          methodName: drain
+          inputs:
+            vmName: ${{ inputs.vmName }}
+        dependsOn:
+          - step: auth
+            condition: { type: succeeded }
+      - name: park
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: stop
+          inputs:
+            vmName: ${{ inputs.vmName }}
+        dependsOn:
+          - step: drain
+            condition: { type: succeeded }
+      - name: confirm-destroy
+        guard: ${{ !inputs.destroy }}
+        task:
+          type: manual_approval
+          prompt: >-
+            Delete worker VM ${{ inputs.vmName }} (vmid
+            ${{ data.latest("fleet", inputs.vmName).attributes.vmid }})? Its disk is destroyed.
+          timeout: 3600
+        dependsOn:
+          - step: park
+            condition: { type: succeeded }
+      - name: destroy
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: delete
+          inputs:
+            vmName: ${{ inputs.vmName }}
+        dependsOn:
+          - step: confirm-destroy
+            condition: { type: succeeded }
+      - name: resync-fleet
+        description: fleet.delete tombstones every fleet record (swamp lifecycle-delete) — restore them
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: sync
+        dependsOn:
+          - step: destroy
+            condition: { type: succeeded }

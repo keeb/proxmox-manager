@@ -1,0 +1,220 @@
+id: 9b1cbc40-aa4a-4249-a768-8e6fbb5a2fab
+name: create-remote-desktop-vm
+description: >-
+  Build a Debian remote-desktop VM end to end — unattended netinst install
+  (preseed served from the PXE box, boot command typed via sendKeys), then
+  XFCE + xrdp + Firefox ESR + Claude Code, then join the tailnet. Connect with
+  Windows Remote Desktop (mstsc) to the VM's tailnet name.
+tags: {}
+inputs:
+  properties:
+    vmName:
+      type: string
+      description: VM name (also the hostname)
+    username:
+      type: string
+      default: keeb
+      description: Desktop user (sudo)
+    password:
+      type: string
+      default: keeb
+      description: "Desktop user's password (hashed into the preseed)"
+    sshAuthorizedKey:
+      type: string
+      default: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILqhyReicWTI8lywbJ84SM+AgvZjNA/6X08oOpGLh5wK keeb@think.tank"
+      description: Public key installed for root and the user (swamp manages the VM as root)
+    timezone:
+      type: string
+      default: UTC
+      description: Olson timezone
+    memory:
+      type: number
+      default: 6144
+      description: Memory in MB
+    cores:
+      type: number
+      default: 4
+      description: CPU cores
+    diskSize:
+      type: number
+      default: 32
+      description: Disk size in GB
+    isoVolid:
+      type: string
+      default: "nami-iso:iso/debian-13.7.0-amd64-netinst.iso"
+      description: Debian netinst ISO volume (see keebDev02 isoList)
+  required: [vmName]
+jobs:
+  - name: main
+    description: Install Debian, set up the desktop, join the tailnet
+    steps:
+      - name: auth
+        description: Authenticate with Proxmox
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+        dependsOn: []
+        weight: 0
+      - name: publish-preseed
+        description: Render the preseed and publish it on the PXE HTTP server
+        task:
+          type: model_method
+          modelIdOrName: debian-preseed
+          methodName: publish
+          inputs:
+            hostname: '${{ inputs.vmName }}'
+            username: '${{ inputs.username }}'
+            password: '${{ inputs.password }}'
+            sshAuthorizedKey: '${{ inputs.sshAuthorizedKey }}'
+            timezone: '${{ inputs.timezone }}'
+        dependsOn: []
+        weight: 0
+      - name: create-vm
+        description: Create the VM with an empty disk
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: create
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+            memory: '${{ inputs.memory }}'
+            cores: '${{ inputs.cores }}'
+            diskSize: '${{ inputs.diskSize }}'
+        dependsOn:
+          - step: auth
+            condition:
+              type: succeeded
+        weight: 0
+      - name: attach-iso
+        description: Attach the netinst ISO; boot disk first so the installed system wins after reboot
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: setConfig
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+            config:
+              ide2: '${{ inputs.isoVolid + ",media=cdrom" }}'
+              boot: order=scsi0;ide2
+        dependsOn:
+          - step: create-vm
+            condition:
+              type: succeeded
+        weight: 0
+      - name: start-installer
+        description: Boot the installer ISO (no guest agent yet)
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: start
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+            requireIp: false
+            waitSeconds: 1
+        dependsOn:
+          - step: attach-iso
+            condition:
+              type: succeeded
+        weight: 0
+      - name: boot-preseed
+        description: Type the automated-install boot command at the ISO menu
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: sendKeys
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+            keys: '${{ data.latest("debian-preseed", inputs.vmName).attributes.bootCommand }}'
+            # Short on purpose: the ISO's GRUB menu auto-starts the
+            # speech-synthesis installer if left alone. Power-on happened in
+            # start-installer, and step overhead already adds ~10s, so a few
+            # more seconds lands after the menu is drawn but well before that
+            # timeout; `c` cancels it.
+            initialDelay: 3
+        dependsOn:
+          - step: start-installer
+            condition:
+              type: succeeded
+          - step: publish-preseed
+            condition:
+              type: succeeded
+        weight: 0
+      - name: wait-for-install
+        description: Wait for the installed system to boot and report an IP via the guest agent
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: start
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+            waitSeconds: 2700
+            pollInterval: 15
+        dependsOn:
+          - step: boot-preseed
+            condition:
+              type: succeeded
+        weight: 0
+      - name: install-desktop
+        description: XFCE + xrdp + Firefox ESR + Claude Code
+        task:
+          type: model_method
+          modelIdOrName: remote-desktop-setup
+          methodName: install
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+            username: '${{ inputs.username }}'
+            sshTimeout: 900
+        dependsOn:
+          - step: wait-for-install
+            condition:
+              type: succeeded
+        weight: 0
+      - name: join-tailnet
+        description: Install Tailscale and join with the vault auth key (remote-desktop-tailscale-authkey)
+        task:
+          type: model_method
+          modelIdOrName: remote-desktop-tailscale
+          methodName: installDebian
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+            hostname: '${{ inputs.vmName }}'
+        dependsOn:
+          - step: install-desktop
+            condition:
+              type: succeeded
+        weight: 0
+      # Last, because setConfig writes a fleet record without an ip, which
+      # would blank data.latest("fleet", vmName).attributes.ip for SSH steps.
+      - name: eject-iso
+        description: Detach the installer ISO
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: setConfig
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+            config:
+              ide2: none,media=cdrom
+              boot: order=scsi0
+        dependsOn:
+          - step: join-tailnet
+            condition:
+              type: succeeded
+        weight: 0
+      - name: refresh-fleet
+        description: Re-read the VM so the fleet record carries its IP again
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: lookup
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+        dependsOn:
+          - step: eject-iso
+            condition:
+              type: succeeded
+        weight: 0
+    dependsOn: []
+    weight: 0
+version: 1

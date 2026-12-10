@@ -1,0 +1,74 @@
+id: 4e11e3ef-8854-4d31-a980-fd572f97c3e0
+name: stop-minecraft
+description: >-
+  Stop a Minecraft server: warn players (30s), stop the server gracefully,
+  shut the VM down, annotate Grafana.
+inputs:
+  properties:
+    server:
+      type: string
+      description: Per-server Minecraft behavior (e.g. evolution-minecraft) — it holds tmux session, dirs, script, log path
+    vmName:
+      type: string
+      description: Fleet VM the server runs on
+    annotate:
+      type: boolean
+      default: true
+      description: Write the Grafana annotation (reboot-minecraft turns this off and writes its own)
+  required: [server, vmName]
+jobs:
+  - name: main
+    steps:
+      - name: auth
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+      - name: lookup
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: lookup
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+        dependsOn:
+          - step: auth
+            condition: { type: succeeded }
+      - name: warn-players
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.server }}
+          methodName: warnShutdown
+        dependsOn:
+          - step: lookup
+            condition: { type: succeeded }
+      - name: stop-minecraft
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.server }}
+          methodName: stopMinecraftServer
+        dependsOn:
+          - step: warn-players
+            condition: { type: succeeded }
+      - name: stop-vm
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: stop
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+        dependsOn:
+          - step: stop-minecraft
+            condition: { type: succeeded }
+      - name: annotate
+        guard: ${{ !inputs.annotate }}
+        task:
+          type: model_method
+          modelIdOrName: grafanaHub
+          methodName: createAnnotation
+          inputs:
+            tags: '["game", "stop", "${{ inputs.vmName }}"]'
+            text: '${{ inputs.vmName }} stopped'
+        dependsOn:
+          - step: stop-vm
+            condition: { type: succeeded }

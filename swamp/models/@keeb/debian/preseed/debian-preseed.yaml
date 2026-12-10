@@ -1,0 +1,12 @@
+type: '@keeb/debian/preseed'
+typeVersion: 2026.10.13.1
+id: 42ab771d-9920-4621-9860-2eeb61ef85af
+name: debian-preseed
+version: 1
+tags: {}
+globalArguments:
+  sshHost: 10.0.0.191
+  sshUser: root
+  httpRoot: /srv/http
+  httpBaseUrl: 'http://10.0.0.191'
+methods: {}

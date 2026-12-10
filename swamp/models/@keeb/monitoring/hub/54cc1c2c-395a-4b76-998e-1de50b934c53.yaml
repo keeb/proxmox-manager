@@ -1,0 +1,15 @@
+type: '@keeb/monitoring/hub'
+typeVersion: 2026.04.26.1
+id: 54cc1c2c-395a-4b76-998e-1de50b934c53
+name: hancockMonitoring
+version: 1
+tags: {}
+globalArguments:
+  sshHost: '10.0.0.12'
+  sshUser: keeb
+  targetsDir: /storage/02/linux/docker/prometheus/targets
+methods:
+  syncTargets:
+    arguments:
+      # every fleet VM; running ones with a reachable node_exporter get scraped
+      targets: '${{ data.findBySpec("fleet", "vm").map(r, {"vmName": r.name, "ip": r.attributes.?ip.orValue(null), "status": r.attributes.?status.orValue(""), "version": r.version}) }}'

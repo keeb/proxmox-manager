@@ -1,0 +1,52 @@
+id: 6e52d2ca-7e20-4f12-8c40-d7b2e9ef77d9
+name: create-swamp-worker
+description: >-
+  Add elastic capacity: a fresh Alpine VM (create-alpine-vm) enrolled into
+  the homelab worker pool on the controller. Bound label pool=homelab comes
+  from the fleet enrollment token; vm=<name> is added per worker. Steps reach
+  it with `labels: {pool: homelab}` (any worker) or `labels: {vm: <name>}`.
+  Re-runnable: an existing VM isn't reinstalled; enroll is idempotent.
+  Park it with fleet.stop (worker reconnects on boot), scale down with
+  remove-swamp-worker (drain → park, or destroy behind an approval).
+tags:
+  role: worker-pool
+inputs:
+  properties:
+    vmName:
+      type: string
+    memory:
+      type: number
+      default: 4096
+    cores:
+      type: number
+      default: 4
+    diskSize:
+      type: number
+      default: 20
+    concurrency:
+      type: string
+      default: auto
+  required: [vmName]
+jobs:
+  - name: worker
+    steps:
+      - name: vm
+        task:
+          type: workflow
+          workflowIdOrName: create-alpine-vm
+          inputs:
+            vmName: ${{ inputs.vmName }}
+            memory: ${{ inputs.memory }}
+            cores: ${{ inputs.cores }}
+            diskSize: ${{ inputs.diskSize }}
+      - name: enroll
+        task:
+          type: model_method
+          modelIdOrName: swamp-workers
+          methodName: enroll
+          inputs:
+            vmName: ${{ inputs.vmName }}
+            concurrency: ${{ inputs.concurrency }}
+        dependsOn:
+          - step: vm
+            condition: { type: succeeded }

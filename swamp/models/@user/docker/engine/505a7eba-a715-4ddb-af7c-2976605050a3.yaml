@@ -1,0 +1,9 @@
+type: "@keeb/docker/engine"
+typeVersion: 2026.02.11.2
+id: 505a7eba-a715-4ddb-af7c-2976605050a3
+name: dockerEngine
+version: 1
+tags: {}
+globalArguments:
+  sshHost: '${{ data.latest("fleet", inputs.vmName).attributes.ip }}'
+  sshUser: root

@@ -1,0 +1,13 @@
+type: '@keeb/curseforge/modpack'
+typeVersion: 2026.05.16.1
+id: a39c8797-5634-4834-8d85-0b400e2dd864
+name: projectInfinityModpack
+version: 1
+tags: {}
+globalArguments:
+  slug: project-infinity-0-1
+  scraperScript: scripts/curseforge-scraper.js
+  chromeProfileDir: '${{ vault.get("proxmox-vault", "chrome-profile-path") }}'
+  headless: true
+  downloadDir: /tmp/curseforge-downloads
+methods: {}

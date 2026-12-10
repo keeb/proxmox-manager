@@ -1,0 +1,47 @@
+id: 7d166515-1eb3-4128-9c64-3249bc3cd645
+name: reboot-minecraft
+description: >-
+  Reboot a Minecraft server = stop-minecraft then start-minecraft (nested),
+  with one "rebooted" Grafana annotation instead of their stop/start ones.
+inputs:
+  properties:
+    server:
+      type: string
+      description: Per-server Minecraft behavior (e.g. evolution-minecraft)
+    vmName:
+      type: string
+      description: Fleet VM the server runs on
+  required: [server, vmName]
+jobs:
+  - name: main
+    steps:
+      - name: stop
+        task:
+          type: workflow
+          workflowIdOrName: stop-minecraft
+          inputs:
+            server: ${{ inputs.server }}
+            vmName: ${{ inputs.vmName }}
+            annotate: false
+      - name: start
+        task:
+          type: workflow
+          workflowIdOrName: start-minecraft
+          inputs:
+            server: ${{ inputs.server }}
+            vmName: ${{ inputs.vmName }}
+            annotate: false
+        dependsOn:
+          - step: stop
+            condition: { type: succeeded }
+      - name: annotate
+        task:
+          type: model_method
+          modelIdOrName: grafanaHub
+          methodName: createAnnotation
+          inputs:
+            tags: '["game", "reboot", "${{ inputs.vmName }}"]'
+            text: '${{ inputs.vmName }} rebooted'
+        dependsOn:
+          - step: start
+            condition: { type: succeeded }

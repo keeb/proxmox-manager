@@ -1,0 +1,11 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.05.14.1
+id: 3d0f6a2e-91b4-4f7c-8e55-6a1c2b9d4e70
+name: swampctl-ssh
+version: 1
+tags:
+  role: control-plane
+globalArguments:
+  host: '${{ data.latest("fleet", "swampctl").attributes.ip }}'
+  user: root
+methods: {}

@@ -1,0 +1,14 @@
+type: "@keeb/alpine/install"
+typeVersion: 2026.10.11.1
+id: a206fd53-6ea7-44b5-935a-24a77a8f89f9
+name: alpineInstaller
+version: 1
+tags: {}
+globalArguments:
+  sshHost: '${{ data.latest("fleet", inputs.vmName).attributes.ip }}'
+  sshUser: root
+methods:
+  install:
+    arguments:
+      hostname: '${{ inputs.vmName }}'
+      password: '${{ vault.get("proxmox-vault", "password") }}'

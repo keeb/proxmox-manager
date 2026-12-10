@@ -1,0 +1,23 @@
+id: 2b9f4c71-6d3e-4a85-b0e2-9c1f7a4d6e38
+name: detach-pxe-persistence
+description: >-
+  Strip the PXE overlay's TrueNAS NFS persistence (pxe-data/<host> over /home
+  and /var/lib/docker) from an already-installed stateful Alpine VM and
+  unmount it now. The NFS share's data stays on TrueNAS. New installs get
+  this via alpineInstaller.install pxePersistence=detach.
+inputs:
+  properties:
+    vmName:
+      type: string
+  required: [vmName]
+jobs:
+  - name: detach
+    steps:
+      - name: detach
+        task:
+          type: model_method
+          modelIdOrName: alpineInstaller
+          methodName: detachPxePersistence
+          inputs:
+            vmName: ${{ inputs.vmName }}
+            hostname: ${{ inputs.vmName }}

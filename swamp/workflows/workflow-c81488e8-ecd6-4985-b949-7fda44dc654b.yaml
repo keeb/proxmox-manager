@@ -1,0 +1,108 @@
+id: c81488e8-ecd6-4985-b949-7fda44dc654b
+name: rollback-infinity-modpack
+description: Swap the active symlink back to a previously-installed fileId. Stops the server, points ~/game at game-<fileId>, restarts. The previous install's world is untouched (COW layout).
+tags: {}
+inputs:
+  properties:
+    fileId:
+      type: string
+      description: fileId of the install to roll back to (must already exist on disk — run list-infinity-modpacks to see options).
+  required:
+    - fileId
+jobs:
+  - name: main
+    description: Stop, activate target, restart
+    steps:
+      - name: auth
+        description: Authenticate with Proxmox via keebDev02
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: ensure-vm-running
+        description: Start infinity if stopped and resolve its IP
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: start
+          inputs:
+            vmName: infinity
+        dependsOn:
+          - step: auth
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: warn-shutdown
+        description: Broadcast a 30s warning to current players
+        task:
+          type: model_method
+          modelIdOrName: infinityMinecraft
+          methodName: warnShutdown
+          inputs:
+            seconds: 30
+        dependsOn:
+          - step: ensure-vm-running
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: true
+      - name: stop-server
+        description: Stop the currently running Minecraft server
+        task:
+          type: model_method
+          modelIdOrName: infinityMinecraft
+          methodName: stopMinecraftServer
+        dependsOn:
+          - step: warn-shutdown
+            condition:
+              type: completed
+        weight: 0
+        allowFailure: false
+      - name: activate
+        description: Point ~/game at the target install
+        task:
+          type: model_method
+          modelIdOrName: infinityServerPack
+          methodName: activate
+          inputs:
+            fileId: '${{ inputs.fileId }}'
+        dependsOn:
+          - step: stop-server
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: start-server
+        description: Start the Minecraft server using the rolled-back install
+        task:
+          type: model_method
+          modelIdOrName: infinityMinecraft
+          methodName: startMinecraftServer
+        dependsOn:
+          - step: activate
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+      - name: annotate
+        description: Create Grafana annotation
+        task:
+          type: model_method
+          modelIdOrName: grafanaHub
+          methodName: createAnnotation
+          inputs:
+            tags: '["deploy", "rollback", "modpack", "infinity"]'
+            text: 'infinity rolled back to fileId=${{ inputs.fileId }}'
+        dependsOn:
+          - step: start-server
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: true
+    dependsOn: []
+    weight: 0
+version: 1

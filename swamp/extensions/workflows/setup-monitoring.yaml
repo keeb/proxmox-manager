@@ -1,0 +1,87 @@
+id: bac98235-a359-4e2d-bf59-bba3139f3f76
+name: setup-monitoring
+description: >-
+  Everything a VM needs to show up in Grafana, idempotent end to end: install
+  node-exporter + promtail, point promtail at Loki (ships /var/log/*.log with
+  host=<vm>), optionally enable the node_exporter textfile collector for game
+  player metrics (gameMetrics=true), then refresh hancock's dynamic fleet.json
+  file_sd so Prometheus scrapes it within one refresh. create-alpine-vm runs
+  this for every new VM; collect-game-metrics refreshes the targets every tick.
+inputs:
+  properties:
+    vmName:
+      type: string
+      description: Fleet VM to set up
+    gameMetrics:
+      type: boolean
+      default: false
+      description: Also enable the textfile collector (game servers' collectMetrics writes .prom files)
+  required: [vmName]
+jobs:
+  - name: setup
+    steps:
+      - name: auth
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+      - name: discover-hub
+        description: Validate Loki/Prometheus on hancock (provides lokiPushUrl)
+        task:
+          type: model_method
+          modelIdOrName: hancockMonitoring
+          methodName: discover
+      - name: lookup-vm
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: lookup
+          inputs:
+            vmName: ${{ inputs.vmName }}
+        dependsOn:
+          - step: auth
+            condition: { type: succeeded }
+      - name: install-agents
+        task:
+          type: model_method
+          modelIdOrName: monitoringAgent
+          methodName: install
+          inputs:
+            vmName: ${{ inputs.vmName }}
+        dependsOn:
+          - step: lookup-vm
+            condition: { type: succeeded }
+      - name: configure-promtail
+        task:
+          type: model_method
+          modelIdOrName: monitoringAgent
+          methodName: configure
+          inputs:
+            vmName: ${{ inputs.vmName }}
+        dependsOn:
+          - step: install-agents
+            condition: { type: succeeded }
+          - step: discover-hub
+            condition: { type: succeeded }
+      - name: textfile-collector
+        guard: ${{ !inputs.gameMetrics }}
+        task:
+          type: model_method
+          modelIdOrName: monitoringAgent
+          methodName: enableTextfileCollector
+          inputs:
+            vmName: ${{ inputs.vmName }}
+        dependsOn:
+          - step: install-agents
+            condition: { type: succeeded }
+      - name: sync-targets
+        description: Refresh hancock's dynamic fleet.json file_sd (every running VM whose node_exporter answers)
+        task:
+          type: model_method
+          modelIdOrName: hancockMonitoring
+          methodName: syncTargets
+        dependsOn:
+          - step: install-agents
+            condition: { type: succeeded }
+          - step: discover-hub
+            condition: { type: succeeded }

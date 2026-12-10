@@ -1,0 +1,31 @@
+id: 9e4b2d17-6c83-4a5f-b1d0-3f7e8a2c5d96
+name: post-fleet-report
+description: >-
+  Post the latest @keeb/fleet-report (rendered by every collect-game-metrics
+  tick) to Discord #clankers as the bot, with the full report attached.
+  Replaces slate's post-fleet-report.sh cron (same 08:05 UTC schedule).
+trigger:
+  schedule: "5 8 * * *"
+garbageCollection: 30d
+jobs:
+  - name: post
+    steps:
+      - name: report-present
+        description: Never post an empty or missing report
+        task:
+          type: assert
+          expr: type(data.latest("collect-game-metrics", "report-keeb-fleet-report").content) == string && size(data.latest("collect-game-metrics", "report-keeb-fleet-report").content) > 100
+          message: no rendered @keeb/fleet-report to post
+      - name: post
+        dependsOn:
+          - step: report-present
+            condition: { type: succeeded }
+        task:
+          type: model_method
+          modelIdOrName: clankers
+          methodName: post
+          inputs:
+            channel: clankers
+            content: "**Daily Fleet Report**"
+            attachmentName: fleet-report.md
+            attachmentContent: ${{ data.latest("collect-game-metrics", "report-keeb-fleet-report").content }}

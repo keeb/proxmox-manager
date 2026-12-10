@@ -1,0 +1,10 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.05.14.1
+id: 889a5262-9386-4576-b5f7-e298b055d466
+name: palworldSsh
+version: 1
+tags: {}
+globalArguments:
+  host: '${{ data.latest("fleet", "palworld").attributes.ip }}'
+  user: root
+methods: {}

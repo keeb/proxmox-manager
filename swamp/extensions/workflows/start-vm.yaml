@@ -1,0 +1,34 @@
+id: 8a929a75-f1b5-4791-ba95-7ddebf97ac2e
+name: start-vm
+description: 'Start a VM by name (idempotent, waits for IP)'
+inputs:
+  properties:
+    vmName:
+      type: string
+      description: Name of the VM to start
+  required: [vmName]
+jobs:
+  - name: start
+    steps:
+      - name: auth
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+        dependsOn: []
+        weight: 0
+      - name: start-vm
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: start
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+        dependsOn:
+          - step: auth
+            condition:
+              type: succeeded
+        weight: 0
+    dependsOn: []
+    weight: 0
+version: 1

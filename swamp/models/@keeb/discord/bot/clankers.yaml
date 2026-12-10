@@ -1,0 +1,9 @@
+type: '@keeb/discord/bot'
+typeVersion: 2026.12.10.1
+id: 7a3e1c58-2d94-4b6f-8e07-c5a9d1f36b42
+name: clankers
+version: 1
+tags: {}
+globalArguments:
+  botToken: '${{ vault.get("proxmox-vault", "discord-token") }}'
+methods: {}

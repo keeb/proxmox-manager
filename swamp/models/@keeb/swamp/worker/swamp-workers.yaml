@@ -1,0 +1,21 @@
+type: '@keeb/swamp/worker'
+typeVersion: 2026.12.09.1
+id: 0b7d5c3e-4a1f-4e8b-9c62-7f3a1d5e8b90
+name: swamp-workers
+version: 1
+tags:
+  role: worker-pool
+globalArguments:
+  sshHost: '${{ data.latest("fleet", inputs.vmName).attributes.ip }}'
+  sshUser: root
+methods:
+  enroll:
+    arguments:
+      vmName: '${{ inputs.vmName }}'
+      orchestrator: '${{ data.latest("swamp-controller", "serve").attributes.wsUrl }}'
+      caPem: '${{ data.latest("swamp-controller", "serve").attributes.caPem }}'
+      enrollToken: '${{ data.latest("swamp-controller", "homelab-pool").attributes.token }}'
+      serverToken: '${{ data.latest("swamp-controller", "worker").attributes.token }}'
+  drain:
+    arguments:
+      vmName: '${{ inputs.vmName }}'

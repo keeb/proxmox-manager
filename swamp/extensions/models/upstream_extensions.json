@@ -1,0 +1,44 @@
+{
+  "@john/tailscale": {
+    "version": "2026.02.28.3",
+    "pulledAt": "2026-05-16T18:25:48.159Z",
+    "files": [
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/auth_key.ts",
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/user.ts",
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/dns.ts",
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/webhook.ts",
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/device.ts",
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/log_config.ts",
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/acl.ts",
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/tailnet_settings.ts",
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/contact.ts",
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/_helpers.ts",
+      ".swamp/pulled-extensions/@john/tailscale/models/tailscale/posture.ts",
+      ".swamp/pulled-extensions/@john/tailscale/manifest.yaml"
+    ],
+    "checksum": "8ad994cc9839e34a7ee2d1bd9f920cad538e0725a6881c2f4a419aec727dd4a6",
+    "filesChecksum": "93caff5e022ca160dd3f089f1d88ed63b27eacf4c8b5f15d16487721c379e915",
+    "serverUrl": "https://swamp-club.com"
+  },
+  "@swamp/cve/sshole": {
+    "version": "2026.11.05.2",
+    "pulledAt": "2026-11-07T00:54:53.343Z",
+    "files": [
+      ".swamp/pulled-extensions/@swamp/cve/sshole/files/LICENSE.txt",
+      ".swamp/pulled-extensions/@swamp/cve/sshole/files/README.md",
+      ".swamp/pulled-extensions/@swamp/cve/sshole/manifest.yaml",
+      ".swamp/pulled-extensions/@swamp/cve/sshole/models/_lib/analysis.ts",
+      ".swamp/pulled-extensions/@swamp/cve/sshole/models/_lib/probe.ts",
+      ".swamp/pulled-extensions/@swamp/cve/sshole/models/_lib/schemas.ts",
+      ".swamp/pulled-extensions/@swamp/cve/sshole/models/_lib/tracker.ts",
+      ".swamp/pulled-extensions/@swamp/cve/sshole/models/_lib/transport.ts",
+      ".swamp/pulled-extensions/@swamp/cve/sshole/models/_lib/versions.ts",
+      ".swamp/pulled-extensions/@swamp/cve/sshole/models/sshole.ts",
+      ".swamp/pulled-extensions/@swamp/cve/sshole/reports/sshole_report.ts"
+    ],
+    "checksum": "573db35380b329d99de00704fb329e0233f1a8bd8c32737188f2a0d67845d0de",
+    "filesChecksum": "3a9b13b390f677bf1961af9d0524206341efbfa188c6a3bea426cfaf99a4da66",
+    "serverUrl": "https://swamp-club.com",
+    "publishedChannel": "stable"
+  }
+}

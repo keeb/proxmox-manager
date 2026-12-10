@@ -1,0 +1,24 @@
+id: 0e3b6fea-01e3-4353-86d1-79cd9aa60cd5
+name: event-burst-fanout
+description: Fan out one no-op tick per seeded batch item — each tick is one model-method invocation, i.e. one telemetry event
+tags: {}
+jobs:
+  - name: fanout
+    description: Run a no-op tick for every item in the seeded batch
+    steps:
+      - name: tick-${{ self.i }}
+        description: No-op tick
+        forEach:
+          item: i
+          in: "${{ data.latest('eventBurst', 'current').attributes.items }}"
+        concurrency: 64
+        task:
+          type: model_method
+          modelIdOrName: eventBurst
+          methodName: tick
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+version: 1

@@ -1,0 +1,12 @@
+type: '@keeb/claude-maker'
+typeVersion: 2026.12.06.2
+id: 4c1e7b92-8a35-4d6f-b0e8-2f9a5c3d7e14
+name: claude-md
+version: 1
+tags: {}
+globalArguments:
+  description: >-
+    Model-driven automation of a Proxmox homelab: VM lifecycle, game servers
+    driven from Discord, PXE/diskless Alpine, and an elastic swamp worker pool,
+    all orchestrated by swamp serve on the swampctl control plane.
+methods: {}

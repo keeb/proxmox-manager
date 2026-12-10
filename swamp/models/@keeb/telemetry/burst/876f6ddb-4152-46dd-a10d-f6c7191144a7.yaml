@@ -1,0 +1,8 @@
+type: '@keeb/telemetry/burst'
+typeVersion: 2026.06.12.1
+id: 876f6ddb-4152-46dd-a10d-f6c7191144a7
+name: eventBurst
+version: 1
+tags: {}
+globalArguments: {}
+methods: {}

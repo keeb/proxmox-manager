@@ -1,0 +1,24 @@
+type: '@keeb/docker/engine'
+typeVersion: 2026.02.11.2
+id: 897d9d84-728f-4944-ade0-64dede0440b3
+name: palworldDocker
+version: 1
+tags: {}
+globalArguments:
+  sshHost: '${{ data.latest("fleet", "palworld").attributes.ip }}'
+  sshUser: root
+methods:
+  run:
+    arguments:
+      containerName: palworld-server
+      imageTag: thijsvanloef/palworld-server-docker:latest
+      restart: unless-stopped
+      ports: '["8211:8211/udp", "27015:27015/udp", "8212:8212/tcp"]'
+      volumes: '["/root/palworld:/palworld"]'
+      env: '{"PUID":"1000","PGID":"1000","PORT":"8211","PLAYERS":"16","SERVER_PASSWORD":"wZ3gjoKcD2ze","ADMIN_PASSWORD":"o9KYD55FedctlhUC","MULTITHREADING":"true","REST_API_ENABLED":"true","REST_API_PORT":"8212","TZ":"UTC","COMMUNITY":"false","SERVER_NAME":"palworld","SERVER_DESCRIPTION":"Palworld server","CROSSPLAY_PLATFORMS":"(Steam,Xbox,PS5,Mac)"}'
+  stop:
+    arguments:
+      containerName: palworld-server
+  inspect:
+    arguments:
+      containerName: palworld-server

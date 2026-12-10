@@ -1,0 +1,34 @@
+id: ec7df6a0-f456-44a7-a273-369a34f5d537
+name: reboot-calamity
+description: >-
+  Reboot the calamity Terraria server = stop-calamity then start-calamity
+  (nested), with one "rebooted" Grafana annotation instead of their stop/start ones.
+jobs:
+  - name: main
+    steps:
+      - name: stop
+        task:
+          type: workflow
+          workflowIdOrName: stop-calamity
+          inputs:
+            annotate: false
+      - name: start
+        task:
+          type: workflow
+          workflowIdOrName: start-calamity
+          inputs:
+            annotate: false
+        dependsOn:
+          - step: stop
+            condition: { type: succeeded }
+      - name: annotate
+        task:
+          type: model_method
+          modelIdOrName: grafanaHub
+          methodName: createAnnotation
+          inputs:
+            tags: '["game", "reboot", "calamity"]'
+            text: 'calamity rebooted'
+        dependsOn:
+          - step: start
+            condition: { type: succeeded }

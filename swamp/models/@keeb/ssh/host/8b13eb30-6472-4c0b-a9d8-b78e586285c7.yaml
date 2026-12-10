@@ -1,0 +1,9 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.05.14.1
+id: 8b13eb30-6472-4c0b-a9d8-b78e586285c7
+name: hancockSsh
+version: 1
+tags: {}
+globalArguments:
+  host: 10.0.0.12
+  user: keeb

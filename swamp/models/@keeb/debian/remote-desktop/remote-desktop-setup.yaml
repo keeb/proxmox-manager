@@ -1,0 +1,10 @@
+type: '@keeb/debian/remote-desktop'
+typeVersion: 2026.10.13.1
+id: e61242f2-ba4b-4127-8323-e9417312647c
+name: remote-desktop-setup
+version: 1
+tags: {}
+globalArguments:
+  sshHost: '${{ data.latest("fleet", inputs.vmName).attributes.ip }}'
+  sshUser: root
+methods: {}

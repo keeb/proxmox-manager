@@ -1,0 +1,9 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.05.14.1
+id: 732e20d5-bfa8-497a-8220-2bc5eb2a6ce2
+name: pxeSsh
+version: 1
+tags: {}
+globalArguments:
+  host: 10.0.0.191
+  user: root

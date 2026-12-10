@@ -1,0 +1,49 @@
+id: 08985fcf-edbe-4353-8bcb-2ee26d14614c
+name: configure-proxy
+description: Configure nginx stream proxy for a backend service
+inputs:
+  properties:
+    vmName:
+      type: string
+      description: "Service name (e.g. 'allthemons')"
+    portMap:
+      type: string
+      description: "Port mappings: 'listen:backend[/proto],...' e.g. '25565:25565,7777:7777/udp'"
+  required: [vmName, portMap]
+jobs:
+  - name: configure
+    description: Sync tailnet, then write nginx config and update docker-compose ports
+    steps:
+      - name: tailscale-status
+        task:
+          type: model_method
+          modelIdOrName: tailscaleStatus
+          methodName: execute
+          inputs:
+            run: 'tailscale status --json'
+      - name: sync-machines
+        task:
+          type: model_method
+          modelIdOrName: tailnet
+          methodName: sync
+          inputs:
+            statusJson: '${{ data.latest("tailscaleStatus", "result").attributes.stdout }}'
+        dependsOn:
+          - step: tailscale-status
+            condition:
+              type: succeeded
+      - name: configure-proxy
+        description: Configure stream proxy for the service
+        task:
+          type: model_method
+          modelIdOrName: streamProxy
+          methodName: configure
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+            targetIp: '${{ data.latest("tailnet", inputs.vmName).attributes.tailscaleIp }}'
+            portMap: '${{ inputs.portMap }}'
+        dependsOn:
+          - step: sync-machines
+            condition:
+              type: succeeded
+version: 1

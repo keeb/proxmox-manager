@@ -1,0 +1,28 @@
+type: '@keeb/swamp/controller'
+typeVersion: 2026.12.09.1
+id: 858b98bd-5fa2-4ec5-ba3d-39a3e8098689
+name: swamp-controller
+version: 1
+tags:
+  role: control-plane
+globalArguments:
+  sshHost: '${{ data.latest("fleet", "swampctl").attributes.ip }}'
+  sshUser: root
+methods:
+  configureServe:
+    arguments:
+      trustedHosts: '${{ data.latest("fleet", "swampctl").attributes.ip + ":9090,swampctl:9090,swampctl.local:9090" }}'
+      env:
+        MONGO_PASSWORD: '${{ vault.get("proxmox-vault", "mongo-password") }}'
+  # Token methods go through serve with the admin token once it exists;
+  # before that (first bootstrap) they fall back to SSH on the controller.
+  mintToken:
+    arguments:
+      adminToken: '${{ data.latest("swamp-controller", "keeb").?attributes.?token.orValue("") }}'
+      serverUrl: '${{ data.latest("swamp-controller", "serve").?attributes.?wsUrl.orValue("") }}'
+      caPem: '${{ data.latest("swamp-controller", "serve").?attributes.?caPem.orValue("") }}'
+  mintWorkerToken:
+    arguments:
+      adminToken: '${{ data.latest("swamp-controller", "keeb").?attributes.?token.orValue("") }}'
+      serverUrl: '${{ data.latest("swamp-controller", "serve").?attributes.?wsUrl.orValue("") }}'
+      caPem: '${{ data.latest("swamp-controller", "serve").?attributes.?caPem.orValue("") }}'

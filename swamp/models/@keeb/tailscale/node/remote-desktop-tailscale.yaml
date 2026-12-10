@@ -1,0 +1,13 @@
+type: '@keeb/tailscale/node'
+typeVersion: 2026.02.11.1
+id: 09aeb0fe-1537-4f6e-8484-710709fe9d6b
+name: remote-desktop-tailscale
+version: 1
+tags: {}
+globalArguments:
+  sshHost: '${{ data.latest("fleet", inputs.vmName).attributes.ip }}'
+  sshUser: root
+methods:
+  installDebian:
+    arguments:
+      authKey: '${{ vault.get("proxmox-vault", "remote-desktop-tailscale-authkey") }}'

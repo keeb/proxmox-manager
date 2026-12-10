@@ -1,0 +1,34 @@
+id: 97d62bfe-e051-44f3-962d-a35867981600
+name: create-swamp-controller
+description: >-
+  From nothing to a running control plane: an Alpine VM (create-alpine-vm),
+  then bootstrap-swamp-controller (glibc, binary, repo, TLS, serve under
+  OpenRC). Re-runnable — an existing VM is never reinstalled, and bootstrap
+  skips work that's already done. Afterwards mint the admin token once:
+  `swamp behavior run swamp-controller mintToken --input name=keeb --input principal=user:keeb`.
+tags:
+  role: control-plane
+inputs:
+  properties:
+    vmName:
+      type: string
+      default: swampctl
+jobs:
+  - name: controller
+    steps:
+      - name: vm
+        task:
+          type: workflow
+          workflowIdOrName: create-alpine-vm
+          inputs:
+            vmName: ${{ inputs.vmName }}
+            memory: 8192
+            cores: 4
+            diskSize: 40
+      - name: bootstrap
+        task:
+          type: workflow
+          workflowIdOrName: bootstrap-swamp-controller
+        dependsOn:
+          - step: vm
+            condition: { type: succeeded }

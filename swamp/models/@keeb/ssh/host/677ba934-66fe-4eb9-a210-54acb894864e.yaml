@@ -1,0 +1,9 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.05.14.1
+id: 677ba934-66fe-4eb9-a210-54acb894864e
+name: goldImageSsh
+version: 1
+tags: {}
+globalArguments:
+  host: '${{ data.latest("fleet", "gold-image").attributes.ip }}'
+  user: root

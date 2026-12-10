@@ -1,0 +1,39 @@
+id: fbda1f0e-ad13-4dc2-a3a6-5a0d4d59ac4c
+name: generate-event-burst
+description: Seed a batch of N items, then fan out N no-op ticks via the event-burst-fanout child workflow — ~N+2 telemetry events in a single run
+tags: {}
+inputs:
+  properties:
+    count:
+      type: integer
+      default: 6000
+      description: Number of tick events to generate
+jobs:
+  - name: burst
+    description: Seed the batch then invoke the fanout child workflow
+    steps:
+      - name: seed
+        description: Write the batch resource with count iteration items
+        task:
+          type: model_method
+          modelIdOrName: eventBurst
+          methodName: seed
+          inputs:
+            count: ${{ inputs.count }}
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: fanout
+        description: Invoke the fanout child workflow (evaluated at invocation time, so it sees the fresh seed)
+        task:
+          type: workflow
+          workflowIdOrName: event-burst-fanout
+        dependsOn:
+          - step: seed
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+version: 1

@@ -1,0 +1,10 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.05.14.1
+id: 7527cbdf-74e8-4e8e-a650-1d12e3fab687
+name: evolution-ssh
+version: 1
+tags: {}
+globalArguments:
+  host: '${{ data.latest("fleet", "evolution").attributes.ip }}'
+  user: root
+methods: {}

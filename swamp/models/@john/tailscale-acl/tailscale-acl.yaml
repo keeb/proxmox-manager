@@ -1,0 +1,10 @@
+type: '@john/tailscale-acl'
+typeVersion: 2026.02.28.1
+id: 7856884a-f012-4512-8149-7bb4d23955c2
+name: tailscale-acl
+version: 1
+tags: {}
+globalArguments:
+  tailnet: '-'
+  apiKey: '${{ vault.get("proxmox-vault", "tailscaleApiKey") }}'
+methods: {}

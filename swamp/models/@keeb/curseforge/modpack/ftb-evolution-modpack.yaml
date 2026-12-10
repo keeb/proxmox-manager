@@ -1,0 +1,13 @@
+type: '@keeb/curseforge/modpack'
+typeVersion: 2026.05.16.2
+id: f50fdfb3-ca6e-4ee1-96e5-b2e8cf4e8179
+name: ftb-evolution-modpack
+version: 1
+tags: {}
+globalArguments:
+  slug: ftb-evolution-2
+  scraperScript: scripts/curseforge-scraper.js
+  chromeProfileDir: '${{ vault.get("proxmox-vault", "chrome-profile-path") }}'
+  headless: true
+  downloadDir: /tmp/curseforge-downloads
+methods: {}

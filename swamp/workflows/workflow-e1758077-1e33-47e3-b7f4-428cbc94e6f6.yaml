@@ -1,0 +1,32 @@
+id: e1758077-1e33-47e3-b7f4-428cbc94e6f6
+name: download-infinity-modpack
+description: Re-discover and download the latest Project Infinity server pack to the local download dir. After this the file is staged for deploy.
+tags: {}
+jobs:
+  - name: main
+    description: Discover then download
+    steps:
+      - name: discover
+        description: Refresh the latest server-pack pointer
+        task:
+          type: model_method
+          modelIdOrName: projectInfinityModpack
+          methodName: discoverLatest
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+      - name: download
+        description: Download the latest server pack to /tmp/curseforge-downloads
+        task:
+          type: model_method
+          modelIdOrName: projectInfinityModpack
+          methodName: download
+        dependsOn:
+          - step: discover
+            condition:
+              type: succeeded
+        weight: 0
+        allowFailure: false
+    dependsOn: []
+    weight: 0
+version: 1

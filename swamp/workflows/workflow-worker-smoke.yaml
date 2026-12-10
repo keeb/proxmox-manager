@@ -1,0 +1,33 @@
+id: 4f1a7c92-5e3b-4d08-b6a1-2c9e8f7d3b54
+name: worker-smoke
+description: >-
+  End-to-end check of the elastic pool: Proxmox auth + fleet.sync dispatched
+  to any homelab worker (vault reads and data writes proxy back through
+  swampctl), then an assert that the sync saw VMs. Run with --server.
+labels:
+  pool: homelab
+queueTimeout: 300
+jobs:
+  - name: smoke
+    steps:
+      - name: auth
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: auth
+      - name: sync
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: sync
+        dependsOn:
+          - step: auth
+            condition: { type: succeeded }
+      - name: saw-vms
+        task:
+          type: assert
+          expr: data.latest("fleet", "swampctl").attributes.status == "running"
+          message: fleet.sync on a worker should see the controller running
+        dependsOn:
+          - step: sync
+            condition: { type: succeeded }
