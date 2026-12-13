@@ -1,18 +1,16 @@
 id: a6ab5f10-6872-4616-b0d6-e7583213a027
 name: deploy-bot
 description: >-
-  Deploy the Discord bot to slate. The bot's swamp CLI is a thin client of
-  swampctl (swamp serve), so slate gets only what the container uses: bot
-  code, the swamp binary (baked into the image), the swamp-club credential,
-  and .env + the control-plane CA. No repo, datastore or vault on slate.
+  Deploy the Discord bot to slate. The bot is a client of swampctl (swamp
+  serve) through @swamp-club/swamp-lib over serve's WebSocket protocol, so
+  slate gets only bot code, .env and the control-plane CA: no swamp binary,
+  no swamp-club credential, no repo, datastore or vault. bot/state/ (delegated
+  tokens from !link) lives on slate and is never synced over. Every transfer
+  goes through slate-ssh (@keeb/ssh/host); steps on it run in sequence because
+  they share its lock.
 jobs:
   - name: main
     steps:
-      - name: auth
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
       - name: lookup-slate
         task:
           type: model_method
@@ -20,53 +18,51 @@ jobs:
           methodName: lookup
           inputs:
             vmName: slate
-        dependsOn:
-          - step: auth
-            condition: { type: succeeded }
       - name: sync-bot
-        description: Rsync bot/ to slate (keeps the generated .env, CA and baked binary)
-        task:
-          type: model_method
-          modelIdOrName: swampRepo
-          methodName: syncCode
-          inputs:
-            localDir: ../bot
-            remoteSubdir: bot
-            excludes: '["swamp", "node_modules/", ".swamp/", ".env", "swampctl-ca.pem"]'
-        dependsOn:
-          - step: lookup-slate
-            condition: { type: succeeded }
-      - name: sync-binary
-        description: swamp binary into bot/ for the image build
-        task:
-          type: model_method
-          modelIdOrName: swampRepo
-          methodName: syncBinary
-        dependsOn:
-          - step: lookup-slate
-            condition: { type: succeeded }
-      - name: sync-auth
-        description: swamp-club credential — every swamp process (client included) needs one to start
-        task:
-          type: model_method
-          modelIdOrName: swampRepo
-          methodName: syncAuth
-        dependsOn:
-          - step: lookup-slate
-            condition: { type: succeeded }
-      - name: write-env
-        description: .env + CA — the bot's swamp runs on swampctl as user:discord-bot (grants/discord-bot.yaml)
+        description: bot/ → slate (keeps the generated .env, CA and the bot's state/)
         task:
           type: model_method
           modelIdOrName: slate-ssh
-          methodName: exec
+          methodName: syncDir
           inputs:
-            command: >-
-              umask 077 &&
-              printf '%s\n' '${{ data.latest("swamp-controller", "serve").attributes.caPem }}' > /opt/proxmox-manager/bot/swampctl-ca.pem &&
-              printf "DISCORD_TOKEN=${{ vault.get("proxmox-vault", "discord-token") }}\nREQUIRED_ROLE=homie\nCOMMAND_PREFIX=!\nSWAMP_SERVE_URL=${{ data.latest("swamp-controller", "serve").attributes.wsUrl }}\nSWAMP_SERVER_TOKEN=${{ data.latest("swamp-controller", "discord-bot").attributes.token }}\nSWAMP_CA_CERT=/opt/proxmox-manager/bot/swampctl-ca.pem\nDENO_CERT=/opt/proxmox-manager/bot/swampctl-ca.pem\nSWAMP_NO_INBOX_NOTICE=1\n" > /opt/proxmox-manager/bot/.env
+            source: ../bot
+            dest: /opt/proxmox-manager/bot
+            excludes: ["node_modules/", ".swamp/", ".env", "swampctl-ca.pem", "state/"]
+        dependsOn:
+          - step: lookup-slate
+            condition: { type: succeeded }
+      - name: write-ca
+        description: control-plane CA the bot trusts (DENO_CERT)
+        task:
+          type: model_method
+          modelIdOrName: slate-ssh
+          methodName: writeFile
+          inputs:
+            dest: /opt/proxmox-manager/bot/swampctl-ca.pem
+            mode: "0644"
+            content: ${{ data.latest("swamp-controller", "serve").attributes.caPem }}
         dependsOn:
           - step: sync-bot
+            condition: { type: succeeded }
+      - name: write-env
+        description: .env over stdin (secrets never in argv) — the bot acts on swampctl as user:discord-bot (grants/discord-bot.yaml)
+        task:
+          type: model_method
+          modelIdOrName: slate-ssh
+          methodName: writeFile
+          inputs:
+            dest: /opt/proxmox-manager/bot/.env
+            mode: "0600"
+            content: |
+              DISCORD_TOKEN=${{ vault.get("proxmox-vault", "discord-token") }}
+              REQUIRED_ROLE=homie
+              COMMAND_PREFIX=!
+              SWAMP_SERVE_URL=${{ data.latest("swamp-controller", "serve").attributes.wsUrl }}
+              SWAMP_SERVER_TOKEN=${{ data.latest("swamp-controller", "discord-bot").attributes.token }}
+              DENO_CERT=/opt/proxmox-manager/bot/swampctl-ca.pem
+              BOT_INTEGRATION_CREDENTIAL=${{ vault.get("proxmox-vault", "discordBotIntegrationCredential") }}
+        dependsOn:
+          - step: write-ca
             condition: { type: succeeded }
       - name: build-image
         task:
@@ -74,9 +70,7 @@ jobs:
           modelIdOrName: slateDocker
           methodName: build
         dependsOn:
-          - step: sync-bot
-            condition: { type: succeeded }
-          - step: sync-binary
+          - step: write-env
             condition: { type: succeeded }
       - name: start-bot
         task:
@@ -85,10 +79,6 @@ jobs:
           methodName: run
         dependsOn:
           - step: build-image
-            condition: { type: succeeded }
-          - step: write-env
-            condition: { type: succeeded }
-          - step: sync-auth
             condition: { type: succeeded }
       - name: annotate
         task:

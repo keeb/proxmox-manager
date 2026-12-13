@@ -2,8 +2,7 @@ id: 9e4b2d17-6c83-4a5f-b1d0-3f7e8a2c5d96
 name: post-fleet-report
 description: >-
   Post the latest @keeb/fleet-report (rendered by every collect-game-metrics
-  tick) to Discord #clankers as the bot, with the full report attached.
-  Replaces slate's post-fleet-report.sh cron (same 08:05 UTC schedule).
+  tick) to Discord #clankers as the bot, with the full report attached, daily at 08:05 UTC.
 trigger:
   schedule: "5 8 * * *"
 garbageCollection: 30d

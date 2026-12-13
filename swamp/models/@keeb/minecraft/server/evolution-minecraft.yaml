@@ -1,11 +1,11 @@
 type: '@keeb/minecraft/server'
-typeVersion: 2026.02.18.2
+typeVersion: 2026.10.15.2
 id: cca9569e-1c69-41bc-96f7-598cbdda5fbf
 name: evolution-minecraft
 version: 1
 tags: {}
 globalArguments:
-  sshHost: '${{ data.latest("fleet", "evolution").attributes.ip }}'
+  sshHost: '${{ data.latest("fleet", "evolution").attributes.?ip.orValue(null) }}'
   sshUser: root
   tmuxSession: evolution
   serverDir: ~/game

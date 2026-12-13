@@ -39,6 +39,15 @@ jobs:
             memory: ${{ inputs.memory }}
             cores: ${{ inputs.cores }}
             diskSize: ${{ inputs.diskSize }}
+      - name: pool-identity
+        description: The pool's shared SSH key (minted once) — enroll installs it on the worker
+        task:
+          type: model_method
+          modelIdOrName: swamp-workers
+          methodName: poolIdentity
+          inputs:
+            vmName: "" # pool-level: no VM
+        dependsOn: []
       - name: enroll
         task:
           type: model_method
@@ -49,4 +58,6 @@ jobs:
             concurrency: ${{ inputs.concurrency }}
         dependsOn:
           - step: vm
+            condition: { type: succeeded }
+          - step: pool-identity
             condition: { type: succeeded }

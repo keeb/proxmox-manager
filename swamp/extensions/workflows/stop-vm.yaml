@@ -6,17 +6,10 @@ inputs:
     vmName:
       type: string
       description: Name of the VM to stop
-  required: [vmName]
+  required: [ vmName ]
 jobs:
   - name: stop
     steps:
-      - name: auth
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
-        dependsOn: []
-        weight: 0
       - name: stop-vm
         task:
           type: model_method
@@ -24,10 +17,7 @@ jobs:
           methodName: stop
           inputs:
             vmName: '${{ inputs.vmName }}'
-        dependsOn:
-          - step: auth
-            condition:
-              type: succeeded
+        dependsOn: []
         weight: 0
     dependsOn: []
     weight: 0

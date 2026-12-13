@@ -1,28 +1,19 @@
 id: 361565ac-f973-4b5a-b915-dbdfc9fb70fd
 name: vm-lifecycle-test
 description: >-
-  VM lifecycle smoke test against Proxmox — create, start (waits for an IP,
-  which proves the guest agent), stop, delete a throwaway VM.
+  VM lifecycle smoke test against Proxmox: create, start (waits for an IP,
+  which proves the guest agent), stop and delete a throwaway diskless PXE VM,
+  then re-sync the fleet (delete tombstones every fleet record).
 inputs:
   properties:
     vmName:
       type: string
       default: test-lifecycle-vm
-      description: Throwaway VM name (must not exist — it is deleted at the end)
+      description: Throwaway VM name (must not exist; it is deleted at the end)
 jobs:
   - name: lifecycle
-    description: Complete VM lifecycle test
     steps:
-      - name: auth
-        description: Authenticate with Proxmox
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
-        dependsOn: []
-        weight: 0
       - name: create-vm
-        description: Create a test VM with PXE boot
         task:
           type: model_method
           modelIdOrName: fleet
@@ -33,13 +24,8 @@ jobs:
             cores: 1
             sockets: 1
             diskSize: 0
-        dependsOn:
-          - step: auth
-            condition:
-              type: succeeded
-        weight: 0
+        dependsOn: []
       - name: start-vm
-        description: Start the created VM
         task:
           type: model_method
           modelIdOrName: fleet
@@ -48,11 +34,8 @@ jobs:
             vmName: ${{ inputs.vmName }}
         dependsOn:
           - step: create-vm
-            condition:
-              type: succeeded
-        weight: 0
+            condition: { type: succeeded }
       - name: stop-vm
-        description: Stop the running VM
         task:
           type: model_method
           modelIdOrName: fleet
@@ -61,11 +44,8 @@ jobs:
             vmName: ${{ inputs.vmName }}
         dependsOn:
           - step: start-vm
-            condition:
-              type: succeeded
-        weight: 0
+            condition: { type: succeeded }
       - name: delete-vm
-        description: Delete the test VM
         task:
           type: model_method
           modelIdOrName: fleet
@@ -74,9 +54,13 @@ jobs:
             vmName: ${{ inputs.vmName }}
         dependsOn:
           - step: stop-vm
-            condition:
-              type: succeeded
-        weight: 0
-    dependsOn: []
-    weight: 0
+            condition: { type: succeeded }
+      - name: sync-fleet
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: sync
+        dependsOn:
+          - step: delete-vm
+            condition: { type: succeeded }
 version: 1

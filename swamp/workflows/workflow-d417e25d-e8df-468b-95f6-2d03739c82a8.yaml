@@ -1,10 +1,13 @@
 id: d417e25d-e8df-468b-95f6-2d03739c82a8
 name: collect-game-metrics
 description: >-
-  Collect player metrics from every game server. Fired by swamp serve every
-  10 minutes (replaces slate's `docker run … timeout 600` cron). One forEach
-  over game-server behaviors; a server whose VM isn't running is guarded
-  (skipped, not failed), and one broken server can't fail the tick.
+  Every 10 minutes under swamp serve: refresh the fleet, rewrite Prometheus's
+  dynamic scrape targets, and collect player metrics from every game server in
+  one forEach. A server whose VM isn't running is guarded (skipped, not
+  failed); one broken server can't fail the tick. The per-server collection
+  runs on the worker pool (SSH with the pool key), not on the control plane;
+  pool-reach first makes sure every running game VM trusts that key, so a
+  server booted since the last tick is covered.
 tags:
   role: metrics
 trigger:
@@ -16,42 +19,51 @@ inputs:
       description: game-server behavior -> fleet VM name
       default:
         allthemonsMinecraft: allthemons
-        calamityTerraria: calamity
+        calamityServer: calamity
         infinityMinecraft: infinity
         evolution-minecraft: evolution
+        palworldServer: palworld
+        factorioServer: factorio
 # 144 runs/day — keep a week of run records, not forever.
 garbageCollection: 7d
-# Fleet snapshot rendered from this run's own data (replaces slate's hourly
-# fleet-report.sh). Latest: swamp report get @keeb/fleet-report --workflow collect-game-metrics --markdown
+# Fleet snapshot rendered from this run's own data. Latest: swamp report get @keeb/fleet-report --workflow collect-game-metrics --markdown
 reports:
   require:
     - "@keeb/fleet-report"
 jobs:
   - name: collect
     steps:
-      - name: auth
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
       - name: sync-fleet
         description: Refresh VM status + IPs
         task:
           type: model_method
           modelIdOrName: fleet
           methodName: sync
-        dependsOn:
-          - step: auth
-            condition: { type: succeeded }
+        dependsOn: []
       - name: scrape-targets
         description: >-
-          Dynamic Prometheus discovery — rewrite hancock's fleet.json file_sd
-          from this tick's fleet.sync (new VMs appear, stopped/deleted ones drop).
+          Dynamic Prometheus discovery — rewrite hancock's fleet.json file_sd from this tick's fleet.sync (new VMs appear, stopped/deleted ones drop).
         allowFailure: true
         task:
           type: model_method
           modelIdOrName: hancockMonitoring
           methodName: syncTargets
+        dependsOn:
+          - step: sync-fleet
+            condition: { type: succeeded }
+      - name: pool-reach
+        description: >-
+          Controller-side, idempotent: the pool's SSH key onto every running
+          game VM (stopped ones yield "" and are skipped).
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: swamp-controller
+          methodName: authorizeKey
+          inputs:
+            publicKey: ${{ data.latest("swamp-workers", "pool-key").attributes.publicKey }}
+            hosts: >-
+              ${{ inputs.servers.map(k, data.latest("fleet", inputs.servers[k]).?attributes.?ip.orValue("")) }}
         dependsOn:
           - step: sync-fleet
             condition: { type: succeeded }
@@ -62,10 +74,13 @@ jobs:
         guard: >-
           ${{ data.latest("fleet", self.server.value).?attributes.?status.orValue("") != "running" }}
         allowFailure: true
+        labels:
+          pool: homelab
+        queueTimeout: 240
         task:
           type: model_method
           modelIdOrName: ${{ self.server.key }}
           methodName: collectMetrics
         dependsOn:
-          - step: sync-fleet
-            condition: { type: succeeded }
+          - step: pool-reach
+            condition: { type: completed }

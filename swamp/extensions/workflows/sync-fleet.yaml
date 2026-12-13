@@ -5,24 +5,13 @@ jobs:
   - name: sync
     description: Authenticate and sync all VMs from Proxmox into fleet
     steps:
-      - name: auth
-        description: Authenticate with Proxmox via keebDev02
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
-        dependsOn: []
-        weight: 0
       - name: sync-fleet
         description: List all QEMU VMs and write per-VM named resources
         task:
           type: model_method
           modelIdOrName: fleet
           methodName: sync
-        dependsOn:
-          - step: auth
-            condition:
-              type: succeeded
+        dependsOn: []
         weight: 0
     dependsOn: []
     weight: 0

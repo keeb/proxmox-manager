@@ -1,8 +1,12 @@
 {
-  "tasks": {
-    "start": "deno run --allow-net --allow-env --allow-read --allow-run main.ts"
-  },
   "imports": {
-    "discord.js": "npm:discord.js@14"
+    "discord.js": "npm:discord.js@14.25.1",
+    "@swamp-club/swamp-lib": "jsr:@swamp-club/swamp-lib@0.20261210.81"
+  },
+  "tasks": {
+    "smoke": "deno run --allow-net --allow-env --allow-read smoke.ts"
+  },
+  "fmt": {
+    "lineWidth": 100
   }
 }

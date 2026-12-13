@@ -1,367 +1,80 @@
-# Proxmox Manager — Reference
+# Reference
 
-The detail backing [CLAUDE.md](./CLAUDE.md): full workflow/model/instance tables, the
-core patterns (auth, fleet, annotation), modpack/PXE/metrics mechanics, and
-extension-authoring gotchas. CLAUDE.md is the lean operating guide; this is the
-lookup table. Runtime values come from `swamp data get`; model definitions from
-`swamp model get <name> --json`.
+What the CLI can't tell you. For commands, the catalog contract and infrastructure see [CLAUDE.md](./CLAUDE.md); for methods and arguments, `swamp behavior type describe <type> --compact --json`.
 
-## Design Principles
-
-1. **Fleet-centric, not instance-centric.** Models manage classes of resources, not individuals. The `fleet` definition manages all VMs on the node. Individual VMs are tracked as named resource artifacts within the fleet. Don't create a definition per VM — create a fleet that knows about all of them.
-2. **Named resources are identity.** Each managed resource gets its own named artifact: `writeResource("vm", vmName, data)`. This gives per-resource version history, CEL addressability, and independent lifecycle. The name IS the identity within the fleet.
-3. **Workflows compose, never duplicate.** Generic workflows handle common operations (start-vm, stop-vm). Service-specific workflows compose generic pieces with service logic. If two workflows look the same except for model names, consolidate.
-4. **Services are independent concerns.** A game server model knows about games, not VMs. SSH is an implementation detail wired by CEL. The service model is portable — it works on any host with an SSH endpoint.
-5. **Data tells the story.** Every operation writes versioned, immutable data — an audit trail of what happened to every resource. Data accumulates; it never replaces.
-6. **Built for agents.** Swamp is the agent's API to infrastructure. Discoverability, safety (verify before destroy), and composability are first-class.
-7. **Extend the model, not the workflow.** Missing capability? Add a method to the extension model. Don't add workflow steps that shell out. One method, one purpose, typed input, typed output.
-
-## The Commandments
-
-1. **Models over shell commands.** Never drop to `curl`, `ssh`, or raw API calls. If the model doesn't have the method you need, add it to the extension. (`fetchWithCurl`/`sshExec` *inside* an extension model is the sanctioned HTTP/SSH layer.)
-2. **Extend, don't be clever.** Don't work around a missing capability with shell scripts or multi-step hacks. Add a method to the extension model.
-3. **Use the data model.** Once data exists (via `lookup`, `start`, `sync`, etc.), reference it with CEL. Don't re-fetch what's already available.
-4. **CEL expressions everywhere.** Prefer `data.latest("fleet", "<vm>").attributes.ip` (known) / `data.latest("fleet", inputs.vmName).attributes.ip` (dynamic) / `vault.get("vault-name", "key")` (secrets). The old `model.<def>.resource.<spec>.<instance>.attributes.<field>` form is **deprecated** but still appears in older definitions.
-5. **One fleet per concern.** The `fleet` definition manages all VMs. A `docker/compose` model manages Docker services. Don't mix concerns.
-6. **Verify vmid before ANY destructive operation.** Always check vmid (`swamp data get fleet <vm>`) before delete/stop/destroy. Never assume based on name alone.
-
-## Workflows
-
-69 total, all tracked in git: `swamp/workflows/` and `swamp/extensions/workflows/` (the tailnet admin workflows come from the pulled `@john/tailscale` extension).
-
-### Production (used by Discord bot)
-
-| Workflow | Source | What it does |
-|----------|--------|-------------|
-| `start-minecraft` | local | Start a Minecraft VM + server (`--input server=<behavior> --input vmName=X`); `stop-`/`status-minecraft` take the same inputs, `reboot-minecraft` nests stop + start |
-| `stop-minecraft` | pulled | Stop a Minecraft server + VM (same inputs) |
-| `reboot-minecraft` | pulled | Stop + start a Minecraft server (same inputs) |
-| `status-minecraft` | pulled | Query Minecraft player count (same inputs) |
-| `start-calamity` | local | Start the Terraria server (Docker Compose) |
-| `stop-calamity` | local | Stop the Terraria server |
-| `reboot-calamity` | local | Stop + start calamity |
-| `status-calamity` | local | Query calamity player count |
-| `update-calamity` | local | Pull images + restart Terraria |
-| `deploy-bot` | local | Deploy the Discord bot to the slate VM |
-
-### Infrastructure
-
-| Workflow | Source | What it does |
-|----------|--------|-------------|
-| `sync-fleet` | pulled | Auth + sync all VMs into fleet (named resources) |
-| `start-vm` | pulled | Start any VM by name (`--input vmName=X`) |
-| `stop-vm` | pulled | Stop any VM by name (`--input vmName=X`) |
-| `create-vm` | pulled | Create a new VM by name (`--input vmName=X`) |
-| `delete-vm` | pulled | Delete a VM by name (`--input vmName=X`) |
-| `create-alpine-vm` | local | Full provisioning: create VM, cpu=host, PXE boot, install Alpine to disk (NFS detached), reboot from disk, setup-monitoring; never reinstalls an existing VM |
-| `setup-docker` | pulled | Install Docker Engine on a running VM by name |
-| `setup-tailscale` | pulled | Install Tailscale and authenticate on a running VM by name |
-| `destroy-slate` | local | Stop and delete the slate VM |
-| `deploy-apkovl` | pulled | Package gold-image overlay and deploy to TFTP server |
-| `init-proxy` | local | Initialize nginx stream proxy directory on treehouse |
-| `configure-proxy` | pulled | Configure nginx stream proxy on treehouse for a backend service |
-| `collect-game-metrics` | local | Player metrics from every game server (forEach; stopped VMs guarded) + `@keeb/fleet-report`; `trigger.schedule */10` on swampctl |
-| `minecraft-install` | pulled | Install a Minecraft server pack on a VM (`--input vmName=X`) |
-| `minecraft-install-ftb` | local | Install an FTB pack via FTB's server installer (`--input vmName=X packId=N versionId=N javaPackage=openjdk25-jre jvmMemory=8G`); pack/version IDs from `api.feed-the-beast.com/v1/modpacks/public/modpack/<id>` |
-| `setup-monitoring` | pulled | Full monitoring setup: install agents + configure wiring + register with Prometheus (`--input vmName=X`) |
-| `sync-tailnet` | local | Sync Tailscale machine inventory |
-| `deploy-dashboards` | local | Push all 5 Grafana dashboard JSONs to Grafana |
-| `deploy-alerts` | local | Configure Discord contact point + notification policy + push all alert rules |
-| `deploy-grafana` | local | Full Grafana deploy: dashboards then alerting |
-
-### Control plane & workers
-
-| Workflow | What it does |
-|----------|-------------|
-| `create-alpine-vm` | Building block: fresh stateful Alpine VM (cpu=host, PXE install, `pxePersistence: detach`); never reinstalls an existing VM (guards on `create.outputs.created`) |
-| `create-swamp-controller` | `create-alpine-vm` + `bootstrap-swamp-controller` → swampctl from nothing |
-| `bootstrap-swamp-controller` | glibc runtime, swamp binary (sha-compared), repo sync, TLS + `swamp serve` under OpenRC |
-| `create-swamp-worker` | `create-alpine-vm` + `swamp-workers.enroll` → new pool worker (`--input vmName=worker-NN`) |
-| `remove-swamp-worker` | drain → park → (approval) → delete → fleet resync (`--input vmName=… destroy=true`) |
-| `worker-smoke` | auth + fleet.sync placed on `pool=homelab` + assert |
-| `authorize-controller-key` | swampctl's SSH key → listed VMs' authorized_keys (fan-out); then `deploy-apkovl` bakes it in |
-| `detach-pxe-persistence` | strip inherited TrueNAS NFS mounts from an installed VM |
-
-### Modpack updates (infinity)
-
-| Workflow | Source | What it does |
-|----------|--------|-------------|
-| `check-infinity-update` | local | Scrape CurseForge for the latest Project Infinity server pack; writes `projectInfinityModpack/project-infinity-0-1` resource with `latestFileId`/`latestFileName` |
-| `download-infinity-modpack` | local | discoverLatest + download the latest server-pack zip to `/tmp/curseforge-downloads/` (idempotent — skips if file already on disk with the expected size) |
-| `deploy-infinity-modpack` | local | Full pipeline: discover → download → install (unzip into `~/game-<fileId>/`) → stop server → fork world+admin state from active install → swap `~/game` symlink → start server → annotate Grafana |
-| `rollback-infinity-modpack` | local | Stop server, point `~/game` at a previously-installed `game-<fileId>`, restart. Takes `--input fileId=...` |
-| `list-infinity-modpacks` | local | List all `game-*` installs on the infinity VM, marking which is active. Read with `swamp data get infinityServerPack snapshot` |
-
-### Testing
-
-| Workflow | Source | What it does |
-|----------|--------|-------------|
-| `vm-lifecycle-test` | pulled | Full create/start/stop/delete cycle via fleet |
-
-## Extension Models
-
-16 generic model types come from 10 `@keeb/*` extensions loaded as local sources from `~/git/swamp-extensions/*` (wired in `swamp/.swamp-sources.yaml`). 3 project-specific models — `@keeb/swamp/repo`, `@keeb/curseforge/modpack`, `@keeb/minecraft/serverpack` — live here in the local-only `@keeb/proxmox-manager` extension (`swamp/local-models/`, tracked in git, not published).
-
-Shared helpers in `swamp/extensions/models/lib/`:
-- `lib/proxmox.ts` — Proxmox API helpers (`fetchWithCurl`, `waitForTask`, `resolveAuth`, `getVmIpWithRetry`, `is401`)
-- `lib/ssh.ts` — SSH helpers (`sshExec`, `sshExecRaw`, `waitForSsh`)
-- `lib/metrics.ts` — Game server metrics helpers (`formatPromMetrics`, `formatLogLine`, `writeMetricsFiles`)
-- `lib/grafana.ts` — Grafana API helpers (`grafanaApiGet`, `grafanaApiPost`, `grafanaApiPut`, `grafanaApiDelete`, `grafanaApiPostFile`)
-
-Modpack scraping uses a persistent Chromium profile via Playwright:
-- `swamp/scripts/curseforge-scraper.js` — Node script that drives `chromium.launchPersistentContext(userDataDir, ...)`. The userDataDir survives Cloudflare clearance cookies between runs.
-- Profile path lives in the vault: `vault.get("proxmox-vault", "chrome-profile-path")` (default `~/.config/swamp-chrome`).
-- First run may hit a Cloudflare interstitial. If automated solve doesn't clear in 30s, run `node swamp/scripts/curseforge-scraper.js warmup '{"slug":"<slug>","userDataDir":"<path>","headless":false}'` once with a display to solve manually.
-- Scraper talks to CurseForge's internal API (`/api/v1/mods/<projectId>/files`, `/files/<id>/additional-files`) once the page context is warmed — no DOM scraping needed. Server packs are linked to main files via `parentProjectFileId`.
-
-### Published extensions
-
-| Extension | Types |
-|-----------|-------|
-| `@keeb/proxmox` | `proxmox/node`, `proxmox/vm` |
-| `@keeb/ssh` | `ssh/host` |
-| `@keeb/docker` | `docker/compose`, `docker/engine` |
-| `@keeb/alpine` | `alpine/install`, `alpine/overlay` |
-| `@keeb/tailscale` | `tailscale/node`, `tailscale/net` |
-| `@keeb/minecraft` | `minecraft/server`, `minecraft/installer` |
-| `@keeb/terraria` | `terraria/server` |
-| `@keeb/nginx` | `nginx/stream` |
-| `@keeb/prometheus` | `monitoring/agent`, `monitoring/hub` |
-| `@keeb/grafana` | `grafana/instance` |
-
-### Model types
-
-| Type | Extension | Purpose |
-|------|-----------|---------|
-| `proxmox/node` | `@keeb/proxmox` | Auth root. Methods: `auth` |
-| `proxmox/vm` | `@keeb/proxmox` | Fleet VM lifecycle. Methods: `lookup`, `create`, `start`, `stop`, `delete`, `setBootOrder`, `setConfig`, `sync` |
-| `ssh/host` | `@keeb/ssh` | General-purpose SSH operations. Methods: `exec`, `upload`, `waitForConnection` |
-| `docker/compose` | `@keeb/docker` | Docker Compose over SSH. Methods: `start`, `stop`, `update`, `status` |
-| `docker/engine` | `@keeb/docker` | Docker Engine lifecycle over SSH. Methods: `install`, `build`, `run`, `stop`, `inspect`, `exec` |
-| `alpine/install` | `@keeb/alpine` | Alpine disk install via setup-alpine + chroot post-install. Method: `install` |
-| `alpine/overlay` | `@keeb/alpine` | Alpine overlay packaging. Method: `deployApkovl` |
-| `tailscale/node` | `@keeb/tailscale` | Tailscale install + auth over SSH. Method: `install` |
-| `tailscale/net` | `@keeb/tailscale` | Tailnet machine inventory. Methods: `sync`, `discover` |
-| `minecraft/server` | `@keeb/minecraft` | Minecraft server control. Methods: `warnShutdown`, `startMinecraftServer`, `stopMinecraftServer`, `status`, `say`, `op`, `deop`, `collectMetrics` |
-| `minecraft/installer` | `@keeb/minecraft` | Minecraft server pack installation. Methods: `installDeps`, `upload`, `extract`, `configure` |
-| `terraria/server` | `@keeb/terraria` | Terraria server control via Docker tmux. Methods: `warnShutdown`, `status`, `collectMetrics` |
-| `monitoring/agent` | `@keeb/prometheus` | Monitoring agent install + config over SSH. Methods: `install`, `configure`, `enableTextfileCollector` |
-| `monitoring/hub` | `@keeb/prometheus` | Prometheus target registration. Methods: `discover`, `register` |
-| `nginx/stream` | `@keeb/nginx` | Nginx stream proxy config over SSH. Methods: `init`, `configure` |
-| `grafana/instance` | `@keeb/grafana` | Grafana dashboard and alert management via API. Methods: `discover`, `pushDashboard`, `exportDashboard`, `configureContactPoint`, `configureNotificationPolicy`, `pushAlertRule`, `createAnnotation` |
-| `swamp/repo` | *(local)* | Deploy swamp repo to remote host. Methods: `syncCode`, `syncBinary`, `syncSecrets`, `syncAuth` |
-| `curseforge/modpack` | *(local)* | Scrape CurseForge modpack pages via Playwright + internal API; track latest server-pack file. Methods: `discoverLatest`, `listServerPacks`, `download`. Resources: `project` (per slug, holds `latestFileId`/`latestLocalPath` pointer), `file` (per fileId, holds download metadata + localPath). |
-| `minecraft/serverpack` | *(local)* | Manages versioned server-pack installs on a Minecraft VM with COW layout (`~/game` → `~/game-<fileId>` symlink). Methods: `install` (upload+unzip), `forkState` (cp world+admin state from active install), `activate` (atomic symlink swap; bootstraps if `~/game` is still a real dir), `currentActive`, `listInstalled`, `removeInstallation`. Methods auto-resolve fileId/localPath from the curseforge project resource when args are empty, so workflows don't need CEL chaining. |
-
-### Auth pattern
-
-Every workflow starts with `keebDev02.auth` (the single `proxmox/node` instance). The `fleet` model receives the ticket via CEL:
-```yaml
-ticket: '${{ data.latest("keebDev02", "node").attributes.ticket }}'
-csrfToken: '${{ data.latest("keebDev02", "node").attributes.csrfToken }}'
-```
-
-### Fleet pattern
-
-All VMs go through the single `fleet` definition (`proxmox/vm`). Every method writes a named resource per VM:
-```typescript
-context.writeResource("vm", vmName, { vmid, vmName, status, ip, ... });
-```
-
-CEL references (modern `data.latest` form):
-- **Known VMs** (hardcoded in definitions): `${{ data.latest("fleet", "allthemons").attributes.ip }}`
-- **Dynamic VMs** (from workflow inputs): `${{ data.latest("fleet", inputs.vmName).attributes.ip }}`
-
-The `sync` method populates the fleet with all VMs from Proxmox in one call.
-
-### Annotation pattern
-
-Workflows that perform significant actions (deploys, game server start/stop/reboot) should end with a Grafana annotation step so events show on dashboards as vertical markers. Add an `annotate` step as the last step, depending on the final "real" step:
-```yaml
-- name: annotate
-  description: Create Grafana annotation
-  task:
-    type: model_method
-    modelIdOrName: grafanaHub
-    methodName: createAnnotation
-    inputs:
-      tags: '["game", "start", "allthemons"]'
-      text: 'allthemons started'
-  dependsOn:
-    - step: <last-real-step>
-      condition:
-        type: succeeded
-  weight: 0
-```
-
-Tag conventions: `["deploy", "<target>"]` for deploys, `["game", "<action>", "<server>"]` for game server operations. Dashboards filter by tag (Game Servers shows `["game"]`, Node Exporter shows `["deploy"]`).
-
-### Model instances
-
-- **keebDev02** (`proxmox/node`) — auth root for all Proxmox calls
-- **fleet** (`proxmox/vm`) — fleet manager for all VMs (named resources per VM)
-- **calamity** (`docker/compose`) — Terraria Docker services, SSH host from fleet calamity IP
-- **allthemonsMinecraft** (`minecraft/server`) — Minecraft server control, SSH host from fleet allthemons IP
-- **infinityMinecraft** (`minecraft/server`) — Minecraft server control, SSH host from fleet infinity IP
-- **evolution-minecraft** (`minecraft/server`) — FTB Evolution 2 (FTB pack 135, NeoForge 26.1.2, Java 25) on fleet `evolution`; `./run.sh`, JVM heap in `~/game/user_jvm_args.txt`. Public `ftb.keeb.dev` (:25565 via streamProxy), LAN `10.0.0.185:25565`
-- **evolution-ssh** (`ssh/host`) / **evolution-tailscale** (`tailscale/node`) — exec + tailscale install on evolution (authKey from vault `tailscaleAuthKey`)
-- **ftb-evolution-modpack** (`curseforge/modpack`) — slug `ftb-evolution-2`; FTB ships NO CurseForge server pack, so installs go through `minecraft-install-ftb` instead (new definitions must be lowercase kebab-case)
-- **minecraftGame** (`minecraft/server`) — generic Minecraft server used only by `minecraft-install` (paths from step inputs); running servers each have their own behavior
-- **minecraftInstaller** (`minecraft/installer`) — Minecraft server pack installer, SSH host from fleet (dynamic vmName)
-- **calamityTerraria** (`terraria/server`) — Terraria server control, SSH host from fleet calamity IP
-- **alpineInstaller** (`alpine/install`) — Alpine disk installer, SSH host from fleet (dynamic vmName)
-- **goldImageOverlay** (`alpine/overlay`) — overlay builder, SSH host from fleet gold-image IP
-- **dockerEngine** (`docker/engine`) — Docker installer, SSH host from fleet (dynamic vmName)
-- **slateDocker** (`docker/engine`) — Docker operations on slate, SSH host from fleet slate IP
-- **tailscaleNode** (`tailscale/node`) — Tailscale installer, SSH host from fleet (dynamic vmName), authKey from vault
-- **tailnet** (`tailscale/net`) — Tailnet machine inventory
-- **swampRepo** (`swamp/repo`) — Swamp repo deployment to slate, SSH host from fleet slate IP
-- **testVmSsh** (`ssh/host`) — ad-hoc SSH operations, host from fleet (dynamic vmName)
-- **monitoringAgent** (`monitoring/agent`) — monitoring agent install/config, SSH host from fleet (dynamic vmName)
-- **hancockMonitoring** (`monitoring/hub`) — Prometheus target registration on hancock (10.0.0.12)
-- **streamProxy** (`nginx/stream`) — nginx stream proxy on treehouse (vmName/targetIp/portMap via workflow inputs)
-- **grafanaHub** (`grafana/instance`) — Grafana dashboard/alert management on hancock (10.0.0.12)
-- **projectInfinityModpack** (`curseforge/modpack`) — CurseForge slug `project-infinity-0-1`, Chrome profile path from vault
-- **infinityServerPack** (`minecraft/serverpack`) — versioned server-pack installs on infinity VM, COW layout under `/root/game-*` with `~/game` as the active symlink
-
-## Deploy & Bot Runtime
-
-The Discord bot is a Deno app in `bot/`, packaged as the `discord-bot` Docker image and run on **slate** (`10.0.0.33`) — slate's only job. The bot only ever shells out to `swamp`, and that CLI is a **thin client of swampctl**: `bot/.env` carries `SWAMP_SERVE_URL`, the `discord-bot` server token and the control-plane CA, so every command executes on swampctl as `user:discord-bot` (`swamp/grants/discord-bot.yaml`). Slate holds no repo, datastore, vault or SSH keys; the container mounts only `/opt/proxmox-manager/bot` and `/root/.config/swamp` (the swamp-club credential every swamp process needs to start). `bot/config.ts` refuses to start without `SWAMP_SERVE_URL`/`SWAMP_SERVER_TOKEN`.
-
-`bot/Dockerfile` bakes the swamp binary (`bot/swamp`, copied by `syncBinary`) into the image; only `ca-certificates` is installed besides.
-
-**`deploy-bot`** (run it via swampctl): `auth` → `lookup-slate` → `sync-bot` (rsync `bot/`, `--delete`, keeps `.env`/CA/binary) ∥ `sync-binary` ∥ `sync-auth` → `write-env` (after sync-bot) + `build-image` → `start-bot` → `annotate`.
-
-## Datastore & Namespaces
-
-Shared MongoDB datastore on **hancock** (`10.0.0.12:27017`, db `swamp`, tenant `keeb`, `@keeb/mongodb-datastore`). One namespace per logical repo:
-
-| Namespace | Written by |
-|-----------|-----------|
-| `proxmox-manager` | this repo — in practice swamp serve on swampctl (`/home/keeb/git/proxmox-manager/swamp` there) plus occasional local runs |
-| `fleet-report` | retired (slate's old hourly cron); historical data only |
-| `proxmox-manager-slate`, `swamp-media` | other repos sharing the same Mongo |
-
-**Inspect the datastore** from `~/git/mongo-stats` (the `treehouse` model = `@keeb/mongodb` + `mongodb_datastore_stats.ts`):
-```bash
-swamp model method run treehouse datastore_stats                              # all namespaces
-swamp model method run treehouse datastore_stats --input '{"namespace":"proxmox-manager"}'
-```
-The stats report's **Locks** column counts raw `_locks` documents in Mongo (stale records included) — distinct from swamp's live `__global__` lock (`swamp datastore lock status`). The **Active window** is min/max `updatedAt` of `_paths`; content-addressed dedup means identical re-writes (e.g. all game servers offline) don't advance it.
-
-**Lock contention:** a local `swamp` run against this datastore competes with swampctl for per-model and global locks (a local `fleet.create` timed out behind serve's `fleet.sync`). Run through serve (`. ~/.config/swamp/swampctl.env`). For stuck locks: `swamp datastore lock status` / `swamp datastore lock release --force`.
-
-> The swamp binary version string `20260206…-sha.` is a **dev-build name artifact, always current** — not stale. Ignore "swamp repo upgrade" / superseded-skill warnings as a version signal.
-
-## Modpack Updates (infinity)
-
-Project Infinity ships server packs as separate "additional files" on CurseForge — each main modpack file has a sibling `Serverfiles_*.zip`. The `curseforge/modpack` model resolves the latest server pack via CurseForge's internal API (driven through a Playwright-warmed Chromium context to clear Cloudflare). The `minecraft/serverpack` model lays out versioned installs on the VM:
+## Repository layout
 
 ```
-~/game            -> game-<fileId>          (active install — symlink)
-~/game-<oldId>/   (previous version, untouched, retained for rollback)
-~/game-<newId>/   (current version)
-  ├── mods/, config/, libraries/, server.jar, start.sh    (from server pack zip)
-  ├── world/                                              (forked from active install at deploy time)
-  ├── server.properties, ops.json, whitelist.json, ...    (forked from active install)
-  └── variables.txt                                       (new pack's defaults + JAVA_ARGS/SKIP_JAVA_CHECK patched from old)
+swamp/
+  models/@keeb/<type>/<name>.yaml   behavior definitions (also @john/*, @swamp/*)
+  workflows/                        workflows authored here
+  extensions/workflows/             this fleet's versions of the @keeb/* template workflows
+  local-models/                     @keeb/proxmox-manager: project-only behavior types + the fleet report
+    extensions/models/lib/ssh.ts         the one SSH/scp/rsync transport for every local type
+    extensions/models/lib/swamp_host.ts  glibc-beside-musl runtime + swamp binary push (controller and workers)
+    extensions/models/lib/context.ts     typed method contexts
+  grants/                           serve access policy (discord-bot)
+  grafana/{dashboards,alerts}/      pushed by deploy-dashboards / deploy-alerts
+  vaults/                           vault config only; secrets live under the ignored .swamp/
+  .swamp-sources.yaml               loads generic @keeb/* types from ~/git/swamp-extensions
+bot/                                Discord bot (Deno), a thin client of swampctl
+docs/worker-fleet-architecture.md   control-plane design and decisions
 ```
 
-**Copy-on-write world semantics**: each install owns its own world. Deploy copies (`cp -a`) the active install's world into the new install, then atomically swaps the symlink (`ln -sfn`). Rollback re-points the symlink — the old install's world is pristine because the new install played on its own copy.
+Project types (`local-models`): `@keeb/swamp/controller`, `@keeb/swamp/worker`, `@keeb/swamp/activity`, `@keeb/minecraft/serverpack`, `@keeb/curseforge/modpack`, the `sshole` `scanHosts` extension, and the `@keeb/fleet-report` report. Everything else (proxmox, ssh, docker, alpine, minecraft, terraria, prometheus, grafana, nginx, tailscale, discord, claude-maker) is a generic package in `~/git/swamp-extensions`.
 
-**Pre-existing installs**: on first deploy, if `~/game` is still a real directory (not a symlink), `activate` renames it to `~/game-preexisting/` before installing the symlink. This bootstraps the COW layout without requiring manual prep.
+## Adding a game server
 
-**Idempotency**:
-- `curseforge/modpack.download` checks for an existing local file matching `fileSize` and skips the Playwright round-trip if found (the server pack is 600+ MB).
-- `minecraft/serverpack.install` skips the upload+unzip if `<serverParent>/game-<fileId>/start.sh` already exists.
+1. Install it: `minecraft-install` / `minecraft-install-ftb`, or a container for a Docker game. Both installers finish with `setup-monitoring gameMetrics=true`, so Prometheus picks the VM up from the dynamic `fleet.json` with no registration step.
+2. Add a behavior with a **literal** `serverName` and `sshHost: '${{ data.latest("fleet", "<vm>").attributes.?ip.orValue(null) }}'`: `swamp/models/@keeb/minecraft/server/<name>.yaml`, or `@keeb/docker-game/server/<name>.yaml` (container name, `game`, a player `query` kind: `palworld-rest`, `rcon`, `terraria-console`; `composeDir` enables `update`). Each type has shared `<verb>-minecraft` / `<verb>-docker-game` workflows; no per-server workflows.
+3. Add `<behavior>: <vm>` to `inputs.servers` in `collect-game-metrics`.
+4. For `!op`/`!deop`, add `behavior:<behavior>` to `swamp/grants/discord-bot.yaml` (grant patterns can't end in a wildcard), then `swamp access reload --server "$SWAMP_SERVE_URL"`.
+5. To expose it publicly: `configure-proxy --input vmName=<vm> --input portMap=…`.
+6. `syncRepo`, then `deploy-bot`. The bot discovers servers at startup and on `!list`.
 
-**Java/Alpine gotcha**: ServerPackCreator's start.sh tries to auto-install Java via Jabba, which requires glibc and fails on Alpine/musl. `forkState` patches the new `variables.txt` to set `SKIP_JAVA_CHECK=true` and `WAIT_FOR_USER_INPUT=false`, and carries forward `JAVA_ARGS`/`ADDITIONAL_ARGS`/`JAVA`/`RESTART` from the previous install.
+## Modpack updates (Project Infinity)
 
-**Inter-step coordination**: swamp's `data.latest()` in workflow CEL is a snapshot from workflow start, so an earlier step's writes aren't visible to later steps' input CEL. The `install`/`forkState`/`activate` methods auto-resolve `fileId` (and `install` also `localPath`) by shelling out to `swamp data get projectInfinityModpack project-infinity-0-1 --json` inside the method body. Workflows pass no inputs to these steps — each method reads the latest pointer itself.
-
-**Common operations:**
-```bash
-swamp workflow run check-infinity-update                     # what's the latest fileId?
-swamp data get projectInfinityModpack project-infinity-0-1   # see the pointer
-swamp workflow run deploy-infinity-modpack                   # full upgrade pipeline
-swamp workflow run list-infinity-modpacks                    # what installs are on disk?
-swamp data get infinityServerPack snapshot                   # ...as JSON
-swamp workflow run rollback-infinity-modpack --input fileId=preexisting   # swap back
-```
-
-## Discord Bot
-
-Deno app in `bot/`. Runs swamp workflows via chat commands in `#clankers` (requires `homie` role).
+Project Infinity ships server packs as separate CurseForge "additional files" (`Serverfiles_*.zip` beside each main file). `projectInfinityModpack` (`@keeb/curseforge/modpack`) resolves the latest one through CurseForge's internal API, driven by a Playwright-warmed Chromium context to clear Cloudflare (`swamp/scripts/curseforge-scraper.js`). `infinityServerPack` (`@keeb/minecraft/serverpack`) lays out versioned installs:
 
 ```
-!start <vm>    !stop <vm>    !reboot <vm>    !update <vm>    !status <vm>
-!op <vm> <player>    !deop <vm> <player>    !list    !help
+~/game            -> game-<fileId>          active install (symlink)
+~/game-<oldId>/   previous version, untouched, kept for rollback
+~/game-<newId>/
+  ├── mods/, config/, libraries/, server.jar, start.sh   from the server pack zip
+  ├── world/                                             forked from the active install at deploy time
+  ├── server.properties, ops.json, whitelist.json, …     forked from the active install
+  └── variables.txt                                      new defaults + JAVA_ARGS/SKIP_JAVA_CHECK carried from old
 ```
 
-Game server VMs are auto-discovered at startup from swamp model definitions (types `@keeb/minecraft/server` and `@keeb/terraria/server`). The `serverName` globalArgument in each definition determines the VM name. Supported actions are type-inherent (minecraft: start/stop/reboot/status/op/deop; terraria: start/stop/reboot/update/status).
+- **Copy-on-write worlds.** Each install owns its world. A deploy copies (`cp -a`) the active install's world into the new one, then swaps the symlink atomically (`ln -sfn`). Rollback just re-points the symlink; the old world is pristine because the new install played on its own copy. `forkState` refuses to fork an install into itself.
+- **Pre-existing installs.** If `~/game` is still a real directory, `activate` renames it to `~/game-preexisting/` first.
+- **Idempotent.** `download` skips the 600+ MB Playwright round-trip when a local file of the right size exists; `install` skips upload+unzip when `game-<fileId>/start.sh` exists.
+- **Wiring.** `install`/`forkState`/`activate` take `fileId` (and `install` `localPath`) as typed arguments, wired with CEL from `projectInfinityModpack`'s `project-infinity-0-1` record; the deploy workflow then nests `rollback-infinity-modpack fork=true` for the stop/swap/start/annotate half.
+- **Java on Alpine.** ServerPackCreator's start.sh auto-installs Java via Jabba, which needs glibc. `forkState` sets `SKIP_JAVA_CHECK=true` and `WAIT_FOR_USER_INPUT=false` and carries `JAVA_ARGS`/`ADDITIONAL_ARGS`/`JAVA`/`RESTART` forward.
 
-For minecraft servers, the bot calls the per-verb workflows (`start-minecraft`, etc.) with `vmName` and `server` = the discovered behavior, which holds tmux session/dirs/script/log path. For terraria servers, the bot calls per-server workflows (`start-calamity`, etc.).
+## PXE
 
-### Adding a new game server (checklist)
+- **tftp-server** (`10.0.0.191`, vmid 103): TFTP serves kernel + initramfs from `/tftp/`; lighttpd serves the apkovl and modloop from `/srv/http/alpine/`, plus the local apk mirror at `http://10.0.0.191/alpine` (x86_64 + noarch, signed).
+- **gold-image** (vmid 109): PXE-booted diskless Alpine where the overlay is developed. `deploy-apkovl` runs `lbu package` there and publishes `/srv/http/alpine/alpine.apkovl.tar.gz`, baking authorized keys (including swampctl's) and the mirror repo + key into every PXE VM.
+- Disk installs (`alpineInstaller.install`) inherit the overlay's TrueNAS NFS mounts unless `pxePersistence: detach`.
 
-1. Create an extension model definition (or reuse `minecraft/server` / `terraria/server`) with `serverName` in globalArguments.
-2. Create per-server workflows (or reuse the generic `start-minecraft` etc.).
-3. Add `<behavior>: <vmName>` to `inputs.servers` (default map) in the `collect-game-metrics` workflow, then `swamp-controller syncRepo`.
-4. `swamp workflow run setup-monitoring --input vmName=X --input gameMetrics=true` — node_exporter + promtail + textfile collector; Prometheus picks the VM up from the dynamic `fleet.json` (no registration step).
-6. `swamp workflow run deploy-bot` — bot auto-discovers game servers at startup.
-7. Update CLAUDE.md / this file's workflow + instance tables.
+## Game metrics
 
-## PXE Infrastructure
+Each game server's `collectMetrics` SSHes to its VM, reads the live player list (tmux `list` for Minecraft; the definition's `query` kind for Docker games), writes `/var/lib/node_exporter/textfile_collector/game_<type>.prom`, appends a JSON line to `/var/log/game-players.log`, and writes a `metrics` record. Behaviors take a nullable `sshHost`, so a stopped VM (no IP) yields `serverRunning: false` instead of a schema error.
 
-- **TFTP server**: 10.0.0.191 (vmid 103) — serves kernel + initramfs via TFTP at `/tftp/`
-- **HTTP server**: same box (lighttpd) — serves apkovl + modloop at `/srv/http/alpine/`
-- **Gold-image VM**: vmid 109, name `gold-image` — PXE-booted diskless Alpine
-- **Overlay file**: `/srv/http/alpine/alpine.apkovl.tar.gz`
-- **Deploy workflow**: `swamp workflow run deploy-apkovl` (start gold-image → `lbu package` → SCP to HTTP server)
-- **Slate setup**: `config/slate-setup-alpine.conf` — Alpine `setup-alpine` answer file
+## Extension-authoring notes
 
-## Game Metrics
+- `writeResource(specName, instanceName, data[, overrides])`. Fields holding vault-derived values need `.meta({ sensitive: true })`, or the secret redactor rewrites them to `***` (a corrupted ticket shows up as a 401). Never vault a short value like `keeb`: the redactor would mask every string containing it, vault key names included.
+- Swamp validates **every** method's argument schema when a behavior loads. Arguments that come from workflow inputs need a default (`z.string().default("")`) plus a runtime guard, or definition CEL like `inputs.?x.orValue("")`.
+- `modelIdOrName` in a workflow step is a static string; `forEach` `self.*` works in step names and inputs, not there.
+- Workflow-step `inputs` override per-method arguments from the definition.
+- CEL `data.latest()` in a workflow is snapshotted at workflow start; pass a value produced mid-run through step outputs or a nested workflow, not by re-reading data.
+- VMs need `qemu-guest-agent` and `agent: 1` for IP discovery.
+- Pin every `npm:`/`jsr:` import version; swamp bundles them.
 
-Player metrics are collected by `collect-game-metrics`, fired every 10 minutes by swamp serve on swampctl (`trigger.schedule`). The workflow: auth → sync-fleet → one `forEach` over `inputs.servers` (behavior → VM); servers whose VM isn't running are guarded (skipped), and `allowFailure` keeps one broken server from failing the tick. The run also renders `@keeb/fleet-report` (`swamp report get @keeb/fleet-report --workflow collect-game-metrics --markdown`).
+## Troubleshooting
 
-Each game server's `collectMetrics` method:
-1. SSHes to the game VM to query live player count (tmux `list` for Minecraft, `playing` for Terraria)
-2. Writes a `.prom` file to `/var/lib/node_exporter/textfile_collector/game_<type>.prom` on the game VM via SSH
-3. Appends a JSON line to `/var/log/game-players.log` on the game VM
-4. Writes a `metrics` swamp resource with the result
-
-node_exporter runs on each game VM with `--collector.textfile.directory=/var/lib/node_exporter/textfile_collector`. Prometheus on hancock (10.0.0.12) scrapes each game VM's node_exporter at `:9100`.
-
-**Key gotcha:** `sshHost` in minecraft/server GlobalArgs must be `z.string().nullable()` — when a VM is stopped, the fleet IP is null and Zod rejects non-nullable strings before the method even runs.
-
-## Getting data from swamp
-
-```bash
-swamp data get fleet infinity          # full JSON for the infinity fleet resource
-swamp data list fleet                  # list all named resources in the fleet model
-swamp data list <modelName>            # list all data for any model
-```
-
-`swamp model get <name> --json` returns the **definition** (schema, globalArguments, methods) — NOT runtime data. Use `swamp data get` for runtime values.
-
-## Extension-Authoring Gotchas
-
-- CEL expressions always return strings — handle coercion in extension code (`parseInt`, `z.union([z.number(), z.string()])`).
-- Extension model `version` must be CalVer string: `"YYYY.MM.DD.MICRO"` (e.g., `"2026.02.11.1"`).
-- Don't use TypeScript optional params (`opts?`) in extension models — use `opts = {}`.
-- `writeResource` is 4-arg: `writeResource(specName, instanceName, data)` or `writeResource(specName, instanceName, data, overrides)`.
-- `writeResource` fields holding vault-derived values need `.meta({ sensitive: true })` or the SecretRedactor rewrites them to `***` (corrupting e.g. auth tickets → 401).
-- Per-method args that come from workflow inputs (not definition YAML) must use `z.string().default("")` + a runtime guard (`if (!args.x) throw new Error("x is required")`) — swamp validates ALL method schemas at model load time, so a required field + empty `arguments: {}` bricks the whole model. If a definition has no static per-method arguments, omit the `methods:` block entirely.
-- `lib/` files under `swamp/extensions/models/lib/` are loaded as potential models — no TS `interface`, type annotations on params, or `const x: Type`. Use untyped function params.
-- `modelIdOrName` in workflow steps does NOT evaluate CEL — only static strings. forEach `self.*` works in step names/task inputs, not in `modelIdOrName`. For per-model dispatch use explicit steps.
-- VMs need `qemu-guest-agent` installed and `agent: 1` in Proxmox config for IP discovery.
-- Workflow step `inputs` pass runtime values, overriding per-method arguments.
-- Definitions use `globalArguments:` for shared config, `methods.<name>.arguments:` for per-method args. Execute signature: `execute(args, context)` — method args in `args`, global args in `context.globalArgs`.
-- Extension npm deps are bundled (not lockfile-tracked) — pin explicit versions in `npm:` specifiers.
-
-### Minecraft server startup failures
-- `startMinecraftServer` tees start.sh output to `/tmp/mc-start-<tmuxSession>.log` on the VM — read it first if the server crashes before becoming ready.
-- Common culprit: bad JVM flags in `variables.txt` JAVA_ARGS (e.g. `-XX:+PrefetchCopyIntervalInBytes=512` should be `-XX:PrefetchCopyIntervalInBytes=512` — no `+`). Also check `SERVERSTARTERJAR_FORCE_FETCH` (re-downloads server.jar every start if `true`).
-
-### Alpine promtail
-- Package is `loki-promtail` + `loki-promtail-openrc` (NOT `promtail`); service is `loki-promtail` on edge/3.5.x, but `promtail` on allthemons' older stable (loki-promtail 2.9.4-r7). Default config `/etc/loki/promtail-local-config.yaml`. Use `apk info -e <pkg>` to check if actually installed.
+- **Minecraft crashes on start:** read `/tmp/mc-start-<tmuxSession>.log` on the VM. Usual culprits are bad JVM flags in `variables.txt` (`-XX:+PrefetchCopyIntervalInBytes=512` must be `-XX:PrefetchCopyIntervalInBytes=512`) and `SERVERSTARTERJAR_FORCE_FETCH=true` re-downloading server.jar every start.
+- **Alpine promtail:** the package is `loki-promtail` (+ `-openrc`), the service `loki-promtail` (`promtail` on older stable). It was removed from Alpine ≥3.21, so it comes from the local mirror. `apk info -e <pkg>` shows whether it's really installed.
+- **Stuck locks:** `swamp datastore lock status` / `swamp datastore lock release --force [--model <name>]`.
+- **Datastore inspection:** `~/git/mongo-stats` (`treehouse` behavior) reports per-namespace size and lock documents.

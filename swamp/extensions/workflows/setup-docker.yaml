@@ -6,19 +6,11 @@ inputs:
     vmName:
       type: string
       description: Name of the VM to install Docker on
-  required: [vmName]
+  required: [ vmName ]
 jobs:
   - name: setup
     description: Auth, lookup VM via fleet, install Docker
     steps:
-      - name: auth
-        description: Authenticate with Proxmox via keebDev02
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
-        dependsOn: []
-        weight: 0
       - name: lookup
         description: Look up VM to get IP
         task:
@@ -27,10 +19,7 @@ jobs:
           methodName: lookup
           inputs:
             vmName: '${{ inputs.vmName }}'
-        dependsOn:
-          - step: auth
-            condition:
-              type: succeeded
+        dependsOn: []
         weight: 0
       - name: install-docker
         description: Install Docker via SSH

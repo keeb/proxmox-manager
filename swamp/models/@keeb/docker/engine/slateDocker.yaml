@@ -1,0 +1,28 @@
+type: '@keeb/docker/engine'
+typeVersion: 2026.02.11.2
+id: d028c220-63bd-4c93-b03c-4c22022fa34a
+name: slateDocker
+version: 1
+tags: {}
+globalArguments:
+  sshHost: '${{ data.latest("fleet", "slate").attributes.?ip.orValue(null) }}'
+  sshUser: root
+methods:
+  build:
+    arguments:
+      imageTag: discord-bot
+      contextPath: /opt/proxmox-manager/bot
+  # Container command is the Dockerfile CMD (bot/Dockerfile).
+  run:
+    arguments:
+      containerName: discord-bot
+      imageTag: discord-bot
+      restart: unless-stopped
+      volumes: ["/opt/proxmox-manager/bot:/opt/proxmox-manager/bot"]
+      envFile: /opt/proxmox-manager/bot/.env
+  stop:
+    arguments:
+      containerName: discord-bot
+  inspect:
+    arguments:
+      containerName: discord-bot

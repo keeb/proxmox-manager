@@ -2,279 +2,336 @@ import { Message } from "discord.js";
 import { config } from "./config.ts";
 import { hasRequiredRole } from "./access.ts";
 import {
-  pendingEmbed,
-  successEmbed,
-  errorEmbed,
   accessDeniedEmbed,
-  vmListEmbed,
+  errorEmbed,
   helpEmbed,
+  pendingEmbed,
   statusEmbed,
-  workflowStepsEmbed,
+  type StepStatus,
+  successEmbed,
+  vmListEmbed,
   type WorkflowStep,
+  workflowStepsEmbed,
 } from "./formatting.ts";
+import {
+  type Actor,
+  errorText,
+  getBehavior,
+  getWorkflow,
+  queryData,
+  runMethod,
+  runWorkflow,
+  searchBehaviors,
+} from "./swamp.ts";
+import { handleLink, handleUnlink, linkingEnabled } from "./link.ts";
 
-const VALID_ACTIONS = ["start", "stop", "reboot", "update", "status", "op", "deop"] as const;
+type Verb = "start" | "stop" | "reboot" | "update" | "status" | "op" | "deop";
 
-const GAME_TYPE_ACTIONS: Record<string, string[]> = {
-  minecraft: ["start", "stop", "reboot", "status", "op", "deop"],
-  terraria: ["start", "stop", "reboot", "update", "status"],
+interface GameServer {
+  vmName: string; // the behavior's literal serverName — also its fleet VM
+  behavior: string; // per-server behavior (e.g. evolution-minecraft)
+  game: GameType;
+}
+
+interface GameType {
+  verbs: Verb[];
+  /** The workflow (and its inputs) that performs a workflow verb on a server. */
+  workflow(verb: Verb, server: GameServer): { name: string; inputs: Record<string, string> };
+}
+
+// Everything game-specific lives here; a new server of a known type needs only
+// its behavior (with a literal serverName) and a `!list` to be picked up.
+const GAME_TYPES: Record<string, GameType> = {
+  // One workflow per verb (start-minecraft, …), told which behavior to drive.
+  "@keeb/minecraft/server": {
+    verbs: ["start", "stop", "reboot", "status", "op", "deop"],
+    workflow: (verb, s) => ({
+      name: `${verb}-minecraft`,
+      inputs: { vmName: s.vmName, server: s.behavior },
+    }),
+  },
+  // One container on a fleet VM (palworld, factorio, calamity): shared
+  // *-docker-game workflows, told which behavior to drive.
+  "@keeb/docker-game/server": {
+    verbs: ["start", "stop", "reboot", "status", "update"],
+    workflow: (verb, s) => ({
+      name: `${verb}-docker-game`,
+      inputs: { vmName: s.vmName, server: s.behavior },
+    }),
+  },
 };
 
-const MODEL_TYPE_TO_GAME: Record<string, string> = {
-  "@keeb/minecraft/server": "minecraft",
-  "@keeb/terraria/server": "terraria",
-};
+/** op/deop call the behavior method directly; everything else is a workflow. */
+const PLAYER_VERBS = new Set<Verb>(["op", "deop"]);
+const ALL_VERBS = new Set<string>(Object.values(GAME_TYPES).flatMap((g) => g.verbs));
 
-interface DiscoveredVm {
-  vmName: string;
-  gameType: string;
-  modelName: string;
-  supportedActions: Set<string>;
+let servers = new Map<string, GameServer>();
+
+/**
+ * Rebuild the server registry from the behaviors on serve. Runs at startup and
+ * on `!list` — not per message.
+ */
+export async function discoverGameServers(): Promise<void> {
+  const results = await searchBehaviors();
+  const found = await Promise.all(
+    results.filter((b) => GAME_TYPES[b.type]).map(async (b) => {
+      const def = await getBehavior(b.name);
+      const serverName = def.globalArguments?.serverName;
+      // Templated serverNames (e.g. the generic minecraftGame) aren't a server.
+      if (typeof serverName !== "string" || serverName.includes("${{")) return null;
+      return { vmName: serverName, behavior: b.name, game: GAME_TYPES[b.type] };
+    }),
+  );
+  servers = new Map(found.filter((s) => s !== null).map((s) => [s.vmName, s]));
+  console.log(`[discovery] ${servers.size} server(s): ${[...servers.keys()].join(", ")}`);
 }
 
-const vmRegistry = new Map<string, DiscoveredVm>();
+async function getWorkflowSteps(workflowName: string, as: Actor): Promise<WorkflowStep[]> {
+  const wf = await getWorkflow(workflowName, as);
+  return wf.jobs.flatMap((job) =>
+    job.steps.map((s) => ({ name: s.name, description: s.description || s.name }))
+  );
+}
 
-const PLAYER_NAME_ACTIONS = new Set(["op", "deop"]);
+/**
+ * Run a workflow, ticking its steps off in one Discord message as serve
+ * streams step events (`workflow.run`).
+ */
+async function runWorkflowWithProgress(
+  message: Message,
+  label: string,
+  target: string,
+  name: string,
+  inputs: Record<string, string>,
+): Promise<boolean> {
+  const as = message.author.id;
+  let steps: WorkflowStep[];
+  try {
+    steps = await getWorkflowSteps(name, as);
+  } catch (err) {
+    await message.reply({ embeds: [errorEmbed(label, target, errorText(err))] });
+    return false;
+  }
 
-async function discoverGameServers(): Promise<void> {
-  vmRegistry.clear();
-  const cmd = new Deno.Command("swamp", {
-    args: ["model", "search", "server", "--json"],
-    stdout: "piped",
-    stderr: "piped",
+  const index = new Map(steps.map((s, i) => [s.name, i]));
+  const statuses: StepStatus[] = steps.map(() => "pending");
+  const render = (error?: string) => ({
+    embeds: [workflowStepsEmbed(label, target, steps, statuses, error)],
   });
-  const result = await cmd.output();
-  if (result.code !== 0) {
-    const stderr = new TextDecoder().decode(result.stderr);
-    console.error(`[discovery] Failed to search models: ${stderr}`);
+  const reply = await message.reply(render());
+
+  const result = await runWorkflow(name, inputs, async (step, status) => {
+    const i = index.get(step);
+    if (i === undefined) return; // a nested run's step
+    statuses[i] = status;
+    await reply.edit(render()).catch(() => {});
+  }, as);
+
+  if (result.ok) statuses.fill("done");
+  else if (!statuses.includes("failed")) {
+    // Failed before/after any step reported (auth, evaluation): blame the first unfinished one.
+    const i = statuses.findIndex((s) => s !== "done");
+    statuses[i < 0 ? statuses.length - 1 : i] = "failed";
+  }
+  await reply.edit(render(result.error));
+  return result.ok;
+}
+
+// ---------- fleet policy: holds and sandboxes (behavior fleetPolicy) ----------
+
+const POLICY_COMMANDS = new Set(["hold", "spawn", "extend", "release", "sandboxes"]);
+const LINK_COMMANDS = new Set(["link", "unlink"]);
+const SANDBOX_PREFIX = "sbx-";
+const MAX_HOURS = 72;
+
+function hoursArg(raw: string | undefined, fallback: number): number | null {
+  if (raw === undefined) return fallback;
+  const h = Number(raw);
+  return Number.isFinite(h) && h >= 0 && h <= MAX_HOURS ? h : null;
+}
+
+/** `sbx-<name>` from a user-typed name (letters, digits, dashes; ≤20 chars). */
+function sandboxName(raw: string | undefined): string | null {
+  const n = raw?.toLowerCase().replace(/^sbx-/, "").replace(/[^a-z0-9-]/g, "").slice(0, 20);
+  return n ? `${SANDBOX_PREFIX}${n}` : null;
+}
+
+/** Run a fleetPolicy method and reply with a success line or the error. */
+async function policyCall(
+  message: Message,
+  label: string,
+  target: string,
+  method: string,
+  inputs: Record<string, string>,
+  ok: string,
+): Promise<void> {
+  const reply = await message.reply({ embeds: [pendingEmbed(label, target)] });
+  const result = await runMethod("fleetPolicy", method, inputs, message.author.id);
+  if (result.ok) await reply.edit({ content: ok, embeds: [] });
+  else await reply.edit({ embeds: [errorEmbed(label, target, result.error ?? "failed")] });
+}
+
+async function handlePolicy(message: Message, verb: string, arg?: string, extra?: string) {
+  const p = config.commandPrefix;
+  const who = message.author.username;
+  if (verb === "sandboxes") {
+    try {
+      const results = await queryData<[string, string, string] | null>(
+        `behavior("fleetPolicy") && specName == "lease" && attributes.state == "active"`,
+        "[attributes.vmName, attributes.owner, attributes.expiresAt]",
+        message.author.id,
+      );
+      const rows = results.filter((r) => r !== null).map(([vm, owner, exp]) =>
+        `- **${vm}** (${owner}) expires <t:${Math.floor(Date.parse(exp) / 1000)}:R>`
+      );
+      await message.reply(rows.length ? rows.join("\n") : "No active sandboxes.");
+    } catch (err) {
+      await message.reply({ embeds: [errorEmbed("sandboxes", "fleet", errorText(err))] });
+    }
     return;
   }
-
-  const stdout = new TextDecoder().decode(result.stdout);
-  const jsonStart = stdout.indexOf("{");
-  if (jsonStart < 0) {
-    console.error("[discovery] No JSON in model search output");
+  if (verb === "hold") {
+    const vmName = arg?.toLowerCase();
+    const hours = hoursArg(extra, 4);
+    if (!vmName || !servers.has(vmName) || hours === null) {
+      await message.reply(
+        `Usage: \`${p}hold <vm> [hours 0-${MAX_HOURS}]\`: keeps a game server from being idle-stopped (0 clears). ` +
+          `Servers: ${[...servers.keys()].join(", ")}`,
+      );
+      return;
+    }
+    await policyCall(
+      message,
+      "hold",
+      vmName,
+      "hold",
+      { vmName, hours: String(hours), by: who },
+      hours
+        ? `🔒 **${vmName}** won't be idle-stopped for ${hours}h.`
+        : `🔓 Hold on **${vmName}** cleared.`,
+    );
     return;
   }
-
-  const parsed = JSON.parse(stdout.slice(jsonStart));
-  const models = parsed.results ?? parsed;
-
-  for (const m of models) {
-    const gameType = MODEL_TYPE_TO_GAME[m.type];
-    if (!gameType) continue;
-
-    // Get full definition to read globalArguments.serverName
-    const getCmd = new Deno.Command("swamp", {
-      args: ["model", "get", m.name, "--json"],
-      stdout: "piped",
-      stderr: "piped",
+  const vmName = sandboxName(arg);
+  const hours = hoursArg(extra, verb === "release" ? 0 : 4);
+  if (!vmName || hours === null || (verb === "spawn" && hours === 0)) {
+    await message.reply(
+      `Usage: \`${p}spawn <name> [hours]\` · \`${p}extend <name> [hours]\` · \`${p}release <name>\` (1-${MAX_HOURS}h; VMs are named sbx-<name>)`,
+    );
+    return;
+  }
+  if (verb === "spawn") {
+    const ok = await runWorkflowWithProgress(message, "spawn", vmName, "spawn-sandbox", {
+      vmName,
+      hours: String(hours),
+      owner: who,
     });
-    const getResult = await getCmd.output();
-    if (getResult.code !== 0) continue;
-
-    const getStdout = new TextDecoder().decode(getResult.stdout);
-    const getJsonStart = getStdout.indexOf("{");
-    if (getJsonStart < 0) continue;
-
-    const def = JSON.parse(getStdout.slice(getJsonStart));
-    const serverName = def.globalArguments?.serverName;
-    if (!serverName || serverName.includes("${{")) continue;
-
-    const actions = GAME_TYPE_ACTIONS[gameType];
-    if (!actions) continue;
-
-    vmRegistry.set(serverName, {
-      vmName: serverName,
-      gameType,
-      modelName: m.name,
-      supportedActions: new Set(actions),
-    });
-  }
-
-  console.log(`[discovery] Found ${vmRegistry.size} server(s): ${[...vmRegistry.keys()].join(", ")}`);
-}
-
-async function getWorkflowSteps(workflowName: string): Promise<WorkflowStep[] | null> {
-  const cmd = new Deno.Command("swamp", {
-    args: ["workflow", "get", workflowName, "--json"],
-    stdout: "piped",
-    stderr: "piped",
-  });
-
-  const result = await cmd.output();
-  if (result.code !== 0) return null;
-
-  const stdout = new TextDecoder().decode(result.stdout);
-  const jsonStart = stdout.indexOf("{");
-  if (jsonStart < 0) return null;
-
-  const data = JSON.parse(stdout.slice(jsonStart));
-  const steps: WorkflowStep[] = [];
-  for (const job of data.jobs ?? []) {
-    for (const step of job.steps ?? []) {
-      steps.push({
-        name: step.name,
-        description: step.description || step.name,
-        methodName: step.task?.methodName ?? "",
-        modelName: step.task?.modelIdOrName ?? "",
-      });
+    if (ok) {
+      const ip = await queryData<string | null>(
+        `behavior("fleet") && name == "${vmName}"`,
+        "attributes.ip",
+        message.author.id,
+      ).then((r) => r[0]).catch(() => null);
+      await message.reply(
+        `🧪 **${vmName}** is up${ip ? ` at \`${ip}\`` : ""} for ${hours}h. ` +
+          `\`${p}extend ${vmName.slice(SANDBOX_PREFIX.length)} <hours>\` to keep it, ` +
+          `\`${p}release ${
+            vmName.slice(SANDBOX_PREFIX.length)
+          }\` to delete it at the next hourly sweep.`,
+      );
     }
+    return;
   }
-  return steps.length > 0 ? steps : null;
+  if (verb === "extend") {
+    await policyCall(message, "extend", vmName, "lease", {
+      vmName,
+      hours: String(hours),
+      mode: "extend",
+      owner: who,
+    }, `⏳ **${vmName}** lease extended by ${hours}h.`);
+    return;
+  }
+  // release: expire now; reap-sandboxes deletes it within the hour
+  await policyCall(message, "release", vmName, "lease", {
+    vmName,
+    hours: "0",
+    mode: "set",
+    owner: who,
+  }, `🗑️ **${vmName}** released, so it'll be deleted at the next hourly sweep.`);
 }
 
-interface WorkflowRunResult {
-  ok: boolean;
-  output: string;
-  failedStep?: string;
+/** `!status`: run the status workflow, then read the record it wrote. */
+async function showStatus(message: Message, server: GameServer): Promise<void> {
+  const reply = await message.reply({ embeds: [pendingEmbed("status", server.vmName)] });
+  const { name, inputs } = server.game.workflow("status", server);
+  const as = message.author.id;
+  const run = await runWorkflow(name, inputs, undefined, as);
+  if (!run.ok) {
+    await reply.edit({ embeds: [errorEmbed("status", server.vmName, run.error ?? "failed")] });
+    return;
+  }
+  try {
+    // The `<vm>` record: status writes it as spec `server`, collect-game-metrics
+    // as `metrics` (same attributes); its latest version is the freshest reading.
+    const [status] = await queryData<Parameters<typeof statusEmbed>[1]>(
+      `behavior("${server.behavior}") && name == "${server.vmName}"`,
+      "attributes",
+      as,
+    );
+    if (!status) throw new Error(`no status record for ${server.behavior}`);
+    await reply.edit({ embeds: [statusEmbed(server.vmName, status)] });
+  } catch (err) {
+    await reply.edit({ embeds: [errorEmbed("status", server.vmName, errorText(err))] });
+  }
 }
 
-// Run a workflow, updating statuses in-place and awaiting onUpdate after each
-// stdout chunk that changes a status. This serializes Discord edits with IO.
-async function runWorkflowStreaming(
-  workflowName: string,
-  stepNameToIdx: Map<string, number>,
-  statuses: ("pending" | "in_progress" | "done" | "failed")[],
-  onUpdate: () => Promise<void>,
-  inputs?: Record<string, string>,
-): Promise<WorkflowRunResult> {
-  const inputArgs = inputs
-    ? Object.entries(inputs).flatMap(([k, v]) => ["--input", `${k}=${v}`])
-    : [];
-  const cmd = new Deno.Command("swamp", {
-    args: ["workflow", "run", workflowName, ...inputArgs],
-    stdout: "piped",
-    stderr: "piped",
+/** `!op` / `!deop`: the behavior method, with a sanitized player name. */
+async function setOperator(message: Message, verb: Verb, server: GameServer, player?: string) {
+  const playerName = player?.replace(/[^a-zA-Z0-9_]/g, "");
+  if (!playerName) {
+    await message.reply(
+      `Usage: \`${config.commandPrefix}${verb} <vm> <player>\` (letters, numbers, underscores)`,
+    );
+    return;
+  }
+  const target = `${server.vmName} ${playerName}`;
+  const reply = await message.reply({ embeds: [pendingEmbed(verb, target)] });
+  const result = await runMethod(server.behavior, verb, { playerName }, message.author.id);
+  await reply.edit({
+    embeds: [
+      result.ok ? successEmbed(verb, target) : errorEmbed(verb, target, result.error ?? "failed"),
+    ],
   });
-
-  const process = cmd.spawn();
-
-  const reader = process.stdout.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let fullOutput = "";
-  let failedStep: string | undefined;
-
-  // Current CLI format (local or via swampctl):
-  //   " main │ step auth · keebDev02 · auth · start 02:05:38 UTC"
-  //   " main │ done auth in 268ms · …"   /  " main │ done ✓ is-worker in …"
-  //   " main │ failed create in 1m31s · …"
-  //   " main │ skipped collect-x (guarded) · …"  → counts as done
-  const stepStarted = /│\s*step\s+(\S+)\s+·/;
-  const stepCompleted = /│\s*(?:done\s+(?:✓\s+)?(\S+)\s+in\s|skipped\s+(\S+)\s+\()/;
-  const stepFailed = /│\s*failed\s+(\S+)\s+in\s/;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const chunk = decoder.decode(value, { stream: true });
-    fullOutput += chunk;
-    buffer += chunk;
-
-    let newlineIdx: number;
-    while ((newlineIdx = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, newlineIdx);
-      buffer = buffer.slice(newlineIdx + 1);
-
-      let match = line.match(stepStarted);
-      if (match) {
-        const idx = stepNameToIdx.get(match[1]);
-        if (idx !== undefined) { statuses[idx] = "in_progress"; await onUpdate(); }
-        continue;
-      }
-      match = line.match(stepCompleted);
-      if (match) {
-        const idx = stepNameToIdx.get(match[1] ?? match[2]);
-        if (idx !== undefined) { statuses[idx] = "done"; await onUpdate(); }
-        continue;
-      }
-      match = line.match(stepFailed);
-      if (match) {
-        const idx = stepNameToIdx.get(match[1]);
-        if (idx !== undefined) { statuses[idx] = "failed"; await onUpdate(); }
-        failedStep = match[1];
-      }
-    }
-  }
-
-  const stderrReader = process.stderr.getReader();
-  let stderr = "";
-  while (true) {
-    const { done, value } = await stderrReader.read();
-    if (done) break;
-    stderr += new TextDecoder().decode(value, { stream: true });
-  }
-  const { code } = await process.status;
-
-  return {
-    ok: code === 0,
-    output: stderr || fullOutput,
-    failedStep,
-  };
 }
 
-async function runSyncFleet(): Promise<{ ok: boolean; error?: string }> {
-  const cmd = new Deno.Command("swamp", {
-    args: ["workflow", "run", "sync-fleet"],
-    stdout: "piped",
-    stderr: "piped",
-  });
-  const result = await cmd.output();
-  if (result.code !== 0) {
-    const stderr = new TextDecoder().decode(result.stderr);
-    const stdout = new TextDecoder().decode(result.stdout);
-    return { ok: false, error: stderr || stdout };
+/** `!list`: refresh the fleet and the server registry, then show the game VMs. */
+async function listServers(message: Message): Promise<void> {
+  const reply = await message.reply({ embeds: [pendingEmbed("list", "game servers")] });
+  const as = message.author.id;
+  try {
+    const sync = await runWorkflow("sync-fleet", {}, undefined, as);
+    if (!sync.ok) throw new Error(sync.error);
+    await discoverGameServers();
+    const vms = await fleetVms([...servers.keys()], as);
+    await reply.edit({ embeds: [vmListEmbed(vms)] });
+  } catch (err) {
+    await reply.edit({ embeds: [errorEmbed("list", "game servers", errorText(err))] });
   }
-  return { ok: true };
 }
 
-async function getFleetVmData(): Promise<{ ok: boolean; vms: any[]; error?: string }> {
-  const vms = [];
-  for (const vmName of vmRegistry.keys()) {
-    const cmd = new Deno.Command("swamp", {
-      args: ["data", "get", "fleet", vmName, "--json"],
-      stdout: "piped",
-      stderr: "piped",
-    });
-    const result = await cmd.output();
-    if (result.code !== 0) continue;
-    const stdout = new TextDecoder().decode(result.stdout);
-    const jsonStart = stdout.indexOf("{");
-    if (jsonStart < 0) continue;
-    const data = JSON.parse(stdout.slice(jsonStart));
-    const content = data.content;
-    if (content) {
-      vms.push({
-        vmid: content.vmid,
-        name: content.vmName,
-        status: content.status,
-      });
-    }
-  }
-  return { ok: vms.length > 0, vms };
+/** The fleet records (vmid, status) of the named VMs. */
+export async function fleetVms(names: string[], as?: Actor) {
+  const rows = await queryData<[string, number, string] | null>(
+    `behavior("fleet") && name in ${JSON.stringify(names)}`,
+    "[name, attributes.vmid, attributes.status]",
+    as,
+  );
+  return rows.filter((r) => r !== null).map(([name, vmid, status]) => ({ name, vmid, status }));
 }
 
-async function runSwampModelMethod(modelName: string, methodName: string, inputs?: Record<string, string>): Promise<{ ok: boolean; output: string }> {
-  const inputArgs = inputs
-    ? ["--input", JSON.stringify(inputs)]
-    : [];
-  const cmd = new Deno.Command("swamp", {
-    args: ["model", "method", "run", modelName, methodName, "--json", ...inputArgs],
-    stdout: "piped",
-    stderr: "piped",
-  });
-
-  const result = await cmd.output();
-  const stdout = new TextDecoder().decode(result.stdout);
-  const stderr = new TextDecoder().decode(result.stderr);
-
-  const ok = result.code === 0;
-  console.log(`[model-method] ${modelName}.${methodName}: ${ok ? "success" : `failed (exit ${result.code})`}`);
-  return {
-    ok,
-    output: ok ? stdout : stderr || stdout,
-  };
+/** The registry `discoverGameServers` built, for diagnostics. */
+export function gameServers(): ReadonlyMap<string, { behavior: string }> {
+  return servers;
 }
 
 export async function handleMessage(message: Message): Promise<void> {
@@ -282,191 +339,55 @@ export async function handleMessage(message: Message): Promise<void> {
   if (!message.content.startsWith(config.commandPrefix)) return;
 
   // Only respond in #clankers
-  const channelName = (message.channel as any).name;
+  const channelName = "name" in message.channel ? message.channel.name : undefined;
   if (channelName && channelName !== "clankers") return;
 
-  console.log(`[cmd] ${message.author.tag} in #${message.channel.isTextBased() ? (message.channel as any).name ?? "DM" : "DM"}: ${message.content}`);
+  const [command, vmArg, player] = message.content.slice(config.commandPrefix.length).trim()
+    .split(/\s+/);
+  const verb = command?.toLowerCase();
+  const isCommand = verb === "help" || verb === "list" || ALL_VERBS.has(verb) ||
+    POLICY_COMMANDS.has(verb) || LINK_COMMANDS.has(verb);
+  if (!isCommand) return;
+  console.log(`[cmd] ${message.author.tag} in #${channelName ?? "DM"}: ${message.content}`);
 
-  const parts = message.content.slice(config.commandPrefix.length).trim().split(/\s+/);
-  const command = parts[0]?.toLowerCase();
-  const vmName = parts[1]?.toLowerCase();
+  if (verb === "help") {
+    await message.reply({ embeds: [helpEmbed(config.commandPrefix, linkingEnabled)] });
+    return;
+  }
+  if (!hasRequiredRole(message.member, config.requiredRole)) {
+    await message.reply({ embeds: [accessDeniedEmbed(config.requiredRole)] });
+    return;
+  }
+  if (verb === "link") return await handleLink(message);
+  if (verb === "unlink") return await handleUnlink(message);
+  if (verb === "list") return await listServers(message);
+  if (POLICY_COMMANDS.has(verb)) return await handlePolicy(message, verb, vmArg, player);
 
-  if (command === "help") {
-    await message.reply({ embeds: [helpEmbed(config.commandPrefix)] });
+  const vmName = vmArg?.toLowerCase();
+  if (!vmName) {
+    await message.reply(`Usage: \`${config.commandPrefix}${verb} <vm>\``);
+    return;
+  }
+  const server = servers.get(vmName);
+  if (!server) {
+    await message.reply(
+      `Unknown server: **${vmName}**. Available: ${[...servers.keys()].join(", ") || "none"} ` +
+        `(\`${config.commandPrefix}list\` refreshes)`,
+    );
+    return;
+  }
+  const v = verb as Verb;
+  if (!server.game.verbs.includes(v)) {
+    await message.reply(
+      `**${vmName}** doesn't support \`${v}\`. Available: ${server.game.verbs.join(", ")}`,
+    );
     return;
   }
 
-  await discoverGameServers();
-
-  if (command === "list") {
-    if (!hasRequiredRole(message.member, config.requiredRole)) {
-      await message.reply({ embeds: [accessDeniedEmbed(config.requiredRole)] });
-      return;
-    }
-
-    const reply = await message.reply({ embeds: [pendingEmbed("list", "VMs")] });
-
-    const sync = await runSyncFleet();
-    if (!sync.ok) {
-      await reply.edit({ embeds: [errorEmbed("list", "VMs", sync.error || "Failed to sync fleet")] });
-      return;
-    }
-
-    const { ok, vms } = await getFleetVmData();
-    if (ok) {
-      await reply.edit({ embeds: [vmListEmbed(vms)] });
-    } else {
-      await reply.edit({ embeds: [errorEmbed("list", "VMs", "No fleet data found")] });
-    }
-    return;
-  }
-
-  if (VALID_ACTIONS.includes(command as typeof VALID_ACTIONS[number])) {
-    if (!vmName) {
-      await message.reply(`Usage: \`${config.commandPrefix}${command} <vm-name>\``);
-      return;
-    }
-
-    if (!hasRequiredRole(message.member, config.requiredRole)) {
-      await message.reply({ embeds: [accessDeniedEmbed(config.requiredRole)] });
-      return;
-    }
-
-    const vm = vmRegistry.get(vmName);
-    if (!vm) {
-      await message.reply(`Unknown VM: **${vmName}**. Available: ${[...vmRegistry.keys()].join(", ")}`);
-      return;
-    }
-
-    if (!vm.supportedActions.has(command)) {
-      await message.reply(`**${vmName}** doesn't support \`${command}\`. Available: ${[...vm.supportedActions].join(", ")}`);
-      return;
-    }
-
-    if (command === "status") {
-      const reply = await message.reply({ embeds: [pendingEmbed("status", vmName)] });
-      const result = await runSwampModelMethod(vm.modelName, "status");
-
-      if (result.ok) {
-        try {
-          const jsonStart = result.output.lastIndexOf("\n{");
-          const jsonStr = jsonStart >= 0 ? result.output.slice(jsonStart + 1) : result.output;
-          const data = JSON.parse(jsonStr);
-          const attrs = data?.logs?.[0]?.attributes ?? data?.data?.attributes ?? data;
-          await reply.edit({ embeds: [statusEmbed(vmName, attrs)] });
-        } catch {
-          await reply.edit({ embeds: [errorEmbed("status", vmName, "Failed to parse status response")] });
-        }
-      } else {
-        await reply.edit({ embeds: [errorEmbed("status", vmName, result.output)] });
-      }
-      return;
-    }
-
-    if (PLAYER_NAME_ACTIONS.has(command)) {
-      const playerName = parts[2];
-      if (!playerName) {
-        await message.reply(`Usage: \`${config.commandPrefix}${command} <vm-name> <player-name>\``);
-        return;
-      }
-
-      const sanitized = playerName.replace(/[^a-zA-Z0-9_]/g, "");
-      if (!sanitized) {
-        await message.reply(`Invalid player name. Only letters, numbers, and underscores are allowed.`);
-        return;
-      }
-
-      const reply = await message.reply({ embeds: [pendingEmbed(command, `${vmName} ${sanitized}`)] });
-      const result = await runSwampModelMethod(vm.modelName, command, { playerName: sanitized });
-
-      if (result.ok) {
-        await reply.edit({ embeds: [successEmbed(command, `${vmName} — ${sanitized}`)] });
-      } else {
-        await reply.edit({ embeds: [errorEmbed(command, `${vmName} ${sanitized}`, result.output)] });
-      }
-      return;
-    }
-
-    // Minecraft: one workflow per verb, told which per-server behavior to drive;
-    // others use per-server workflows
-    let workflowName: string;
-    let workflowInputs: Record<string, string> | undefined;
-    if (vm.gameType === "minecraft") {
-      workflowName = `${command}-minecraft`;
-      workflowInputs = { vmName, server: vm.modelName };
-    } else {
-      workflowName = `${command}-${vmName}`;
-    }
-
-    // Pre-fetch steps from the workflow
-    const allSteps: WorkflowStep[] = [];
-    const workflowStepRanges: { name: string; offset: number; count: number }[] = [];
-    const steps = await getWorkflowSteps(workflowName);
-    if (steps) {
-      workflowStepRanges.push({ name: workflowName, offset: 0, count: steps.length });
-      allSteps.push(...steps);
-    }
-
-    if (allSteps.length > 0) {
-      const statuses: ("pending" | "in_progress" | "done" | "failed")[] = allSteps.map(() => "pending");
-      const reply = await message.reply({ embeds: [workflowStepsEmbed(command, vmName, allSteps, statuses)] });
-
-      // Build step name -> index map (scoped per workflow to handle duplicates)
-      let failed = false;
-
-      for (const wf of workflowStepRanges) {
-        const stepNameToIdx = new Map<string, number>();
-        for (let i = 0; i < wf.count; i++) {
-          stepNameToIdx.set(allSteps[wf.offset + i].name, wf.offset + i);
-        }
-
-        const result = await runWorkflowStreaming(
-          wf.name,
-          stepNameToIdx,
-          statuses,
-          async () => {
-            await reply.edit({ embeds: [workflowStepsEmbed(command, vmName, allSteps, statuses)] }).catch(() => {});
-          },
-          workflowInputs,
-        );
-
-        if (!result.ok) {
-          const errorDetail = result.output.slice(-1000);
-          await reply.edit({ embeds: [workflowStepsEmbed(command, vmName, allSteps, statuses, errorDetail)] });
-          failed = true;
-          break;
-        }
-      }
-
-      if (!failed) {
-        // Ensure all steps show as done
-        for (let i = 0; i < allSteps.length; i++) {
-          if (statuses[i] !== "done") statuses[i] = "done";
-        }
-        await reply.edit({ embeds: [workflowStepsEmbed(command, vmName, allSteps, statuses)] });
-      }
-    } else {
-      // No workflow steps found — simple pending/success/error fallback
-      const reply = await message.reply({ embeds: [pendingEmbed(command, vmName)] });
-
-      const inputArgs = workflowInputs
-        ? Object.entries(workflowInputs).flatMap(([k, v]) => ["--input", `${k}=${v}`])
-        : [];
-      const cmd = new Deno.Command("swamp", {
-        args: ["workflow", "run", workflowName, ...inputArgs],
-        stdout: "piped",
-        stderr: "piped",
-      });
-      const result = await cmd.output();
-      const stderr = new TextDecoder().decode(result.stderr);
-      const stdout = new TextDecoder().decode(result.stdout);
-
-      if (result.code === 0) {
-        await reply.edit({ embeds: [successEmbed(command, vmName)] });
-      } else {
-        await reply.edit({ embeds: [errorEmbed(command, vmName, stderr || stdout)] });
-      }
-    }
-    return;
-  }
+  if (v === "status") return await showStatus(message, server);
+  if (PLAYER_VERBS.has(v)) return await setOperator(message, v, server, player);
+  const { name, inputs } = server.game.workflow(v, server);
+  // `!start <vm> force` boots past RAM admission (fleetPolicy.admit)
+  if (v === "start" && player?.toLowerCase() === "force") inputs.force = "true";
+  await runWorkflowWithProgress(message, v, server.vmName, name, inputs);
 }

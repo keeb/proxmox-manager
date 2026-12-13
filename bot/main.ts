@@ -1,6 +1,7 @@
 import { Client, GatewayIntentBits } from "discord.js";
-import { config } from "./config.ts";
-import { handleMessage } from "./commands.ts";
+import { config, requireEnv } from "./config.ts";
+import { discoverGameServers, handleMessage } from "./commands.ts";
+import { linkingEnabled } from "./link.ts";
 
 const client = new Client({
   intents: [
@@ -10,10 +11,13 @@ const client = new Client({
   ],
 });
 
-client.once("ready", () => {
+client.once("clientReady", () => {
   console.log(`Logged in as ${client.user?.tag}`);
   console.log(`Prefix: ${config.commandPrefix}`);
   console.log(`Required role: ${config.requiredRole}`);
+  console.log(`swamp: ${config.swampServeUrl}, account linking ${linkingEnabled ? "on" : "off"}`);
+  // A failed discovery (serve down) leaves the registry empty; `!list` retries.
+  discoverGameServers().catch((err) => console.error("[discovery] failed:", err));
 });
 
 client.on("messageCreate", (message) => {
@@ -22,4 +26,4 @@ client.on("messageCreate", (message) => {
   });
 });
 
-client.login(config.discordToken);
+client.login(requireEnv("DISCORD_TOKEN"));

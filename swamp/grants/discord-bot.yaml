@@ -1,7 +1,10 @@
 # The Discord bot talks to swampctl (swamp serve) as user:discord-bot.
-# It discovers game servers (behavior read), runs the game workflows and the
-# status/op/deop methods, and reads fleet/metrics data. Nothing else — no
-# vault reads of its own, no definition writes, no destructive VM workflows.
+# It discovers game servers (behavior read), runs exactly the game workflows
+# bot/commands.ts maps its verbs to, calls op/deop on the Minecraft behaviors,
+# and reads fleet/status data. Nothing else — no vault reads of its own, no
+# definition writes, no VM workflows (start-vm/stop-vm/...) on arbitrary VMs.
+# Serve runs without --steps-require-explicit-grant, so a workflow `run`
+# covers its steps; the behaviors those workflows call need no grant here.
 grants:
   - subject: user:discord-bot
     effect: allow
@@ -11,21 +14,28 @@ grants:
     effect: allow
     actions: [run]
     resources:
-      - "workflow:start-*"
-      - "workflow:stop-*"
-      - "workflow:reboot-*"
-      - "workflow:status-*"
-      - "workflow:update-calamity"
+      # !start / !stop / !reboot / !status <minecraft vm>
+      - "workflow:start-minecraft"
+      - "workflow:stop-minecraft"
+      - "workflow:reboot-minecraft"
+      - "workflow:status-minecraft"
+      # !start / !stop / !reboot / !status / !update <docker game vm> (palworld, factorio, calamity)
+      - "workflow:start-docker-game"
+      - "workflow:stop-docker-game"
+      - "workflow:reboot-docker-game"
+      - "workflow:status-docker-game"
+      - "workflow:update-docker-game"
+      # !list
       - "workflow:sync-fleet"
-      # game-server behaviors (status/op/deop); suffix wildcards aren't allowed
+      # !op / !deop — one entry per Minecraft server behavior (no suffix wildcards)
+      - "behavior:evolution-minecraft"
       - "behavior:allthemonsMinecraft"
       - "behavior:infinityMinecraft"
-      - "behavior:minecraftGame"
-      - "behavior:evolution-minecraft"
-      - "behavior:calamityTerraria"
-      # what the game workflows themselves step through
-      - "behavior:keebDev02"
-      - "behavior:fleet"
+      # !spawn <name> [hours]: sbx-* VM behind RAM admission, with an expiring lease
+      # (reap-sandboxes, scheduled, deletes it; the bot itself never deletes)
+      - "workflow:spawn-sandbox"
+      # !hold / !extend / !release: fleetPolicy hold + lease (bounded to 72h, sbx-* only)
+      - "behavior:fleetPolicy"
   - subject: user:discord-bot
     effect: deny
     actions: [run]

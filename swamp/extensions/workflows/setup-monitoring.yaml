@@ -1,12 +1,7 @@
 id: bac98235-a359-4e2d-bf59-bba3139f3f76
 name: setup-monitoring
 description: >-
-  Everything a VM needs to show up in Grafana, idempotent end to end: install
-  node-exporter + promtail, point promtail at Loki (ships /var/log/*.log with
-  host=<vm>), optionally enable the node_exporter textfile collector for game
-  player metrics (gameMetrics=true), then refresh hancock's dynamic fleet.json
-  file_sd so Prometheus scrapes it within one refresh. create-alpine-vm runs
-  this for every new VM; collect-game-metrics refreshes the targets every tick.
+  Everything a VM needs to show up in Grafana, idempotent end to end: install node-exporter + promtail, point promtail at Loki (ships /var/log/*.log with host=<vm>), optionally enable the node_exporter textfile collector for game player metrics (gameMetrics=true), then refresh hancock's dynamic fleet.json file_sd so Prometheus scrapes it within one refresh. create-alpine-vm runs this for every new VM; collect-game-metrics refreshes the targets every tick.
 inputs:
   properties:
     vmName:
@@ -16,15 +11,10 @@ inputs:
       type: boolean
       default: false
       description: Also enable the textfile collector (game servers' collectMetrics writes .prom files)
-  required: [vmName]
+  required: [ vmName ]
 jobs:
   - name: setup
     steps:
-      - name: auth
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
       - name: discover-hub
         description: Validate Loki/Prometheus on hancock (provides lokiPushUrl)
         task:
@@ -38,9 +28,7 @@ jobs:
           methodName: lookup
           inputs:
             vmName: ${{ inputs.vmName }}
-        dependsOn:
-          - step: auth
-            condition: { type: succeeded }
+        dependsOn: []
       - name: install-agents
         task:
           type: model_method

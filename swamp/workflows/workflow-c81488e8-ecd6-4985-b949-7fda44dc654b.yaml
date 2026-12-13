@@ -1,27 +1,28 @@
 id: c81488e8-ecd6-4985-b949-7fda44dc654b
 name: rollback-infinity-modpack
-description: Swap the active symlink back to a previously-installed fileId. Stops the server, points ~/game at game-<fileId>, restarts. The previous install's world is untouched (COW layout).
+description: >-
+  Point infinity's ~/game at an installed server pack: warn players, stop the
+  server, optionally fork the world from the active install into the target
+  (fork=true — how deploy-infinity-modpack promotes a fresh install), swap
+  the symlink, restart, annotate. With fork=false (the default) it is a pure
+  rollback: the target install's own world is used, and the previous one is
+  untouched (COW layout).
 tags: {}
 inputs:
   properties:
     fileId:
       type: string
-      description: fileId of the install to roll back to (must already exist on disk — run list-infinity-modpacks to see options).
+      description: fileId of the install to switch to (must already exist on disk — run list-infinity-modpacks to see options).
+    fork:
+      type: boolean
+      default: false
+      description: Copy the active install's world + admin state into the target before switching.
   required:
     - fileId
 jobs:
   - name: main
-    description: Stop, activate target, restart
+    description: Stop, (fork,) activate target, restart
     steps:
-      - name: auth
-        description: Authenticate with Proxmox via keebDev02
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
-        dependsOn: []
-        weight: 0
-        allowFailure: false
       - name: ensure-vm-running
         description: Start infinity if stopped and resolve its IP
         task:
@@ -30,12 +31,6 @@ jobs:
           methodName: start
           inputs:
             vmName: infinity
-        dependsOn:
-          - step: auth
-            condition:
-              type: succeeded
-        weight: 0
-        allowFailure: false
       - name: warn-shutdown
         description: Broadcast a 30s warning to current players
         task:
@@ -46,48 +41,55 @@ jobs:
             seconds: 30
         dependsOn:
           - step: ensure-vm-running
-            condition:
-              type: succeeded
-        weight: 0
+            condition: { type: succeeded }
         allowFailure: true
       - name: stop-server
-        description: Stop the currently running Minecraft server
+        description: Stop the running Minecraft server (server only, not the VM)
         task:
           type: model_method
           modelIdOrName: infinityMinecraft
           methodName: stopMinecraftServer
         dependsOn:
           - step: warn-shutdown
-            condition:
-              type: completed
-        weight: 0
-        allowFailure: false
+            condition: { type: completed }
+      - name: fork-state
+        description: Copy world + admin state from the active install into the target (server is stopped, so the world is quiescent)
+        guard: ${{ !inputs.fork }}
+        task:
+          type: model_method
+          modelIdOrName: infinityServerPack
+          methodName: forkState
+          inputs:
+            fileId: ${{ inputs.fileId }}
+        dependsOn:
+          - step: stop-server
+            condition: { type: succeeded }
       - name: activate
-        description: Point ~/game at the target install
+        description: Atomically point ~/game at the target install (bootstraps if ~/game is still a real dir)
         task:
           type: model_method
           modelIdOrName: infinityServerPack
           methodName: activate
           inputs:
-            fileId: '${{ inputs.fileId }}'
+            fileId: ${{ inputs.fileId }}
         dependsOn:
           - step: stop-server
+            condition: { type: succeeded }
+          - step: fork-state
             condition:
-              type: succeeded
-        weight: 0
-        allowFailure: false
+              type: or
+              conditions:
+                - { type: succeeded }
+                - { type: skipped }
       - name: start-server
-        description: Start the Minecraft server using the rolled-back install
+        description: Start the Minecraft server on the target install
         task:
           type: model_method
           modelIdOrName: infinityMinecraft
           methodName: startMinecraftServer
         dependsOn:
           - step: activate
-            condition:
-              type: succeeded
-        weight: 0
-        allowFailure: false
+            condition: { type: succeeded }
       - name: annotate
         description: Create Grafana annotation
         task:
@@ -95,14 +97,10 @@ jobs:
           modelIdOrName: grafanaHub
           methodName: createAnnotation
           inputs:
-            tags: '["deploy", "rollback", "modpack", "infinity"]'
-            text: 'infinity rolled back to fileId=${{ inputs.fileId }}'
+            tags: '["deploy", "modpack", "infinity", "${{ inputs.fork ? "upgrade" : "rollback" }}"]'
+            text: 'infinity ${{ inputs.fork ? "modpack deployed:" : "rolled back to" }} fileId=${{ inputs.fileId }}'
         dependsOn:
           - step: start-server
-            condition:
-              type: succeeded
-        weight: 0
+            condition: { type: succeeded }
         allowFailure: true
-    dependsOn: []
-    weight: 0
 version: 1

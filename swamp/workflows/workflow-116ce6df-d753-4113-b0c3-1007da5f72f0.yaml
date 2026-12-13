@@ -26,7 +26,7 @@ jobs:
     steps:
       - name: activity
         description: >-
-          Write the activity resource (swamp data get swampActivity window-7d)
+          Write the window-7d activity resource
           and its markdown summary
         task:
           type: model_method

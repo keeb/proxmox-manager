@@ -1,6 +1,8 @@
 id: 68178fcb-e2e3-4b05-b2ec-2f61a4e34997
 name: delete-vm
-description: 'Delete a VM by name (stops if running, then deletes)'
+description: >-
+  Delete a VM by name (stops it first if running), then re-sync the fleet:
+  fleet.delete tombstones every fleet record, so the sync restores the others.
 inputs:
   properties:
     vmName:
@@ -10,25 +12,20 @@ inputs:
 jobs:
   - name: delete
     steps:
-      - name: auth
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
-        dependsOn: []
-        weight: 0
       - name: delete-vm
         task:
           type: model_method
           modelIdOrName: fleet
           methodName: delete
           inputs:
-            vmName: '${{ inputs.vmName }}'
+            vmName: ${{ inputs.vmName }}
+        dependsOn: []
+      - name: sync-fleet
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: sync
         dependsOn:
-          - step: auth
-            condition:
-              type: succeeded
-        weight: 0
-    dependsOn: []
-    weight: 0
+          - step: delete-vm
+            condition: { type: succeeded }
 version: 1

@@ -2,10 +2,10 @@
  * @keeb/swamp/activity — "what actually ran" reporting over the shared
  * @keeb/mongodb-datastore.
  *
- * The datastore is the only place that sees every writer (this repo on
- * think.tank, slate's /opt/proxmox-manager crons, swamp-media, ...), so the
- * report is built straight off its collections rather than off any one host's
- * .swamp/ cache.
+ * The datastore is the only place that sees every writer (swamp serve on
+ * swampctl, its pool workers, operator laptops, other repos), so the report is
+ * built straight off its collections rather than off any one host's .swamp/
+ * cache.
  *
  * Collections per repo, prefixed `t_<tenantId>_r_<namespace>_`:
  *   _paths  — { _id: relPath, hash, size, updatedAt, deletedAt }
@@ -19,8 +19,8 @@
  * Ledgers read, and why:
  *   data/workflow/<id>/report-swamp-workflow-summary-json/<v>/raw
  *       one small doc per workflow run: name, run id, status, per-step
- *       model+method. Ephemeral cron containers push these, so this is the
- *       ledger that sees slate's runs.
+ *       model+method. Every writer pushes these, so this is the ledger that
+ *       sees runs from every host.
  *   data/<type>/<id>/report-swamp-method-summary-json/<v>/raw
  *       one small doc per model method run: model, method, status, args.
  *   workflow-runs/<wfId>/workflow-run-<runId>.yaml
@@ -46,7 +46,9 @@ const GlobalArgs = z.object({
   passwordEnv: z.string().default("MONGO_PASSWORD").describe(
     "Env var (falling back to <repoDir>/.env) holding the MongoDB password — same convention as the datastore config, which keeps the password out of the vault-derived redactor",
   ),
-  database: z.string().default("swamp").describe("Database shared by all repos"),
+  database: z.string().default("swamp").describe(
+    "Database shared by all repos",
+  ),
   tenantId: z.string().default("keeb").describe(
     "Tenant whose namespaces are reported on",
   ),
@@ -435,9 +437,7 @@ export const model = {
         const client = new MongoClient(g.mongoUri, {
           serverSelectionTimeoutMS: 15000,
           connectTimeoutMS: 15000,
-          ...(g.mongoUser
-            ? { auth: { username: g.mongoUser, password } }
-            : {}),
+          ...(g.mongoUser ? { auth: { username: g.mongoUser, password } } : {}),
         });
 
         try {
@@ -483,7 +483,10 @@ export const model = {
                 .toArray() as any[];
               for (const d of docs) {
                 if (d.data) {
-                  out.set(d._id, decoder.decode(new Uint8Array(d.data.buffer ?? d.data)));
+                  out.set(
+                    d._id,
+                    decoder.decode(new Uint8Array(d.data.buffer ?? d.data)),
+                  );
                   continue;
                 }
                 if (!d.chunkCount) continue;
@@ -533,7 +536,10 @@ export const model = {
                 .toArray() as any[];
               for (const d of docs) {
                 if (!d.data) continue;
-                onText(d._id, decoder.decode(new Uint8Array(d.data.buffer ?? d.data)));
+                onText(
+                  d._id,
+                  decoder.decode(new Uint8Array(d.data.buffer ?? d.data)),
+                );
               }
             }
           };
@@ -585,7 +591,10 @@ export const model = {
               // deno-lint-ignore no-explicit-any
               .toArray() as any[];
 
-            const bySubdir = new Map<string, { count: number; bytes: number }>();
+            const bySubdir = new Map<
+              string,
+              { count: number; bytes: number }
+            >();
             let written = 0;
             let deleted = 0;
             let bytes = 0;
@@ -659,8 +668,9 @@ export const model = {
                 });
                 continue;
               }
-              if (WF_SUMMARY_RE.test(rel)) wfSummaryHashes.push({ hash: doc.hash, at });
-              else if (METHOD_SUMMARY_RE.test(rel)) {
+              if (WF_SUMMARY_RE.test(rel)) {
+                wfSummaryHashes.push({ hash: doc.hash, at });
+              } else if (METHOD_SUMMARY_RE.test(rel)) {
                 methodSummaryHashes.push({ hash: doc.hash, at });
               }
               const dat = rel.match(DATA_RE);
@@ -752,9 +762,8 @@ export const model = {
               });
               fromSummaries += 1;
             }
-            // Run records cover runs whose summary report was never pushed —
-            // in practice most of them, since the ephemeral cron containers
-            // push run records but not the runs index. Only the top-level
+            // Run records cover runs whose summary report was never pushed.
+            // Only the top-level
             // scalars are read; step outputs (which embed auth tickets) are
             // never touched.
             let fromRunRecords = 0;
@@ -772,31 +781,43 @@ export const model = {
             }
             const parsedByRunId = new Map<
               string,
-              { workflow: string; status: string; startedAt: string; completedAt: string }
+              {
+                workflow: string;
+                status: string;
+                startedAt: string;
+                completedAt: string;
+              }
             >();
             if (openable.length > 0) {
               context.logger.info(
                 "Opening {n} workflow run records in {ns}",
                 { n: openable.length, ns },
               );
-              await streamBlobs(blobColl, [...byHash.keys()], 25, (hash, text) => {
-                const s = topLevelScalars(text);
-                const steps = runRecordSteps(text);
-                for (const r of byHash.get(hash) ?? []) {
-                  parsedByRunId.set(r.runId, {
-                    workflow: s.workflowName ?? "",
-                    status: s.status ?? "unknown",
-                    startedAt: s.startedAt ?? "",
-                    completedAt: s.completedAt ?? "",
-                  });
-                  if (steps.length > 0) exactStepsByRunId.set(r.runId, steps);
-                }
-              });
+              await streamBlobs(
+                blobColl,
+                [...byHash.keys()],
+                25,
+                (hash, text) => {
+                  const s = topLevelScalars(text);
+                  const steps = runRecordSteps(text);
+                  for (const r of byHash.get(hash) ?? []) {
+                    parsedByRunId.set(r.runId, {
+                      workflow: s.workflowName ?? "",
+                      status: s.status ?? "unknown",
+                      startedAt: s.startedAt ?? "",
+                      completedAt: s.completedAt ?? "",
+                    });
+                    if (steps.length > 0) exactStepsByRunId.set(r.runId, steps);
+                  }
+                },
+              );
             }
             for (const r of needRecord) {
               const parsed = parsedByRunId.get(r.runId);
               runWorkflowId.set(r.runId, r.workflowId);
-              if (parsed?.completedAt) runEndsById.set(r.runId, parsed.completedAt);
+              if (parsed?.completedAt) {
+                runEndsById.set(r.runId, parsed.completedAt);
+              }
               runsById.set(r.runId, {
                 workflow: parsed?.workflow || `workflow:${r.workflowId}`,
                 runId: r.runId,
@@ -846,7 +867,9 @@ export const model = {
                 name: s.name ?? "(unnamed)",
                 id: s.id ?? "",
                 at: d.at,
-                schedule: sched ? sched[1].trim().replace(/^['"]|['"]$/g, "") : "",
+                schedule: sched
+                  ? sched[1].trim().replace(/^['"]|['"]$/g, "")
+                  : "",
               });
             }
             workflows.sort((a, b) => b.at.localeCompare(a.at));
@@ -868,7 +891,6 @@ export const model = {
                 `workflows-evaluated/${id}.yaml`
               );
               const defDocs = await paths
-                // deno-lint-ignore no-explicit-any
                 .find(
                   // deno-lint-ignore no-explicit-any
                   { _id: { $in: wanted as any } },
@@ -895,14 +917,19 @@ export const model = {
             }
             for (const run of runsById.values()) {
               if (!run.workflow.startsWith("workflow:")) continue;
-              const named = wfNameById.get(run.workflow.slice("workflow:".length));
+              const named = wfNameById.get(
+                run.workflow.slice("workflow:".length),
+              );
               if (named) run.workflow = named;
             }
 
             const runs = [...runsById.values()].sort((a, b) =>
               b.at.localeCompare(a.at)
             );
-            const statusTally = new Map<string, { count: number; lastAt: string }>();
+            const statusTally = new Map<
+              string,
+              { count: number; lastAt: string }
+            >();
             const wfTally = new Map<string, {
               count: number;
               succeeded: number;
@@ -980,8 +1007,14 @@ export const model = {
             }
             methodRuns.sort((a, b) => b.at.localeCompare(a.at));
 
-            const methodTally = new Map<string, { count: number; lastAt: string }>();
-            const methodStatus = new Map<string, { count: number; lastAt: string }>();
+            const methodTally = new Map<
+              string,
+              { count: number; lastAt: string }
+            >();
+            const methodStatus = new Map<
+              string,
+              { count: number; lastAt: string }
+            >();
             for (const m of methodRuns) {
               bump(
                 methodTally,
@@ -998,7 +1031,14 @@ export const model = {
             // marked inferred rather than presented as fact.
             const stepIndex = new Map<
               string,
-              Array<{ runId: string; workflow: string; at: string; stepName: string }>
+              Array<
+                {
+                  runId: string;
+                  workflow: string;
+                  at: string;
+                  stepName: string;
+                }
+              >
             >();
             for (const [runId, steps] of stepsByRunId) {
               const run = runsById.get(runId);
@@ -1071,7 +1111,7 @@ export const model = {
               const model = m.modelName || m.modelType;
               const t = Date.parse(m.at);
               // Drop the summary row when a run record already recorded this
-              // call — otherwise every cron step appears twice.
+              // call — otherwise every workflow step appears twice.
               const key = `${m.modelName}|${m.method}`;
               if (
                 coveredByStep.some((c) =>
@@ -1125,7 +1165,10 @@ export const model = {
               });
             }
 
-            const modelTally = new Map<string, { count: number; lastAt: string }>();
+            const modelTally = new Map<
+              string,
+              { count: number; lastAt: string }
+            >();
             for (const d of dataWrites) bump(modelTally, d.modelType, d.at);
             dataWrites.sort((a, b) => b.at.localeCompare(a.at));
 
@@ -1193,7 +1236,9 @@ export const model = {
                 })),
                 byWorkflow: [...wfTally.entries()]
                   .map(([key, v]) => ({ key, ...v }))
-                  .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key)),
+                  .sort((a, b) =>
+                    b.count - a.count || a.key.localeCompare(b.key)
+                  ),
                 runs: runs.slice(0, args.maxDetail),
               },
               methodRuns: {
@@ -1295,7 +1340,9 @@ function renderMarkdown(r: any): string {
     `${t.workflowRuns} workflow runs · ${t.methodRuns} model method runs · ` +
       `${t.dataWrites} data versions · ${t.modelsChanged} model definitions changed · ` +
       `${t.workflowsChanged} workflow definitions changed · ${t.commands} CLI commands · ` +
-      `${t.filesWritten} files (${(t.bytesWritten / 1048576).toFixed(1)} MiB) ` +
+      `${t.filesWritten} files (${
+        (t.bytesWritten / 1048576).toFixed(1)
+      } MiB) ` +
       `across ${t.namespaces} namespace(s).`,
   );
 
@@ -1303,7 +1350,7 @@ function renderMarkdown(r: any): string {
   L.push(`## Ledger — who did what, when (${r.eventsTotal} events)`);
   L.push("");
   L.push(
-    "_\"Who\" is swamp's own actor: the workflow run and step that drove the call " +
+    '_"Who" is swamp\'s own actor: the workflow run and step that drove the call ' +
       "(`›`), or the model itself for a direct invocation. Runs whose containers " +
       "pushed no summary are attributed by time window and marked `(inferred)`. " +
       "No human or host identity is recorded anywhere swamp syncs._",
@@ -1345,7 +1392,9 @@ function renderMarkdown(r: any): string {
       L.push("| --- | --- | --- | --- | --- | --- |");
       for (const w of ns.workflowRuns.byWorkflow) {
         L.push(
-          `| ${cell(w.key)} | ${w.count} | ${w.succeeded} | ${w.failed} | ${w.other} | ${w.lastAt} |`,
+          `| ${
+            cell(w.key)
+          } | ${w.count} | ${w.succeeded} | ${w.failed} | ${w.other} | ${w.lastAt} |`,
         );
       }
       L.push("");
@@ -1358,12 +1407,16 @@ function renderMarkdown(r: any): string {
           ? `${run.steps - run.failedSteps}/${run.steps} ok`
           : "—";
         L.push(
-          `| ${run.at} | ${cell(run.workflow)} | ${run.status} | ${steps} | ${cell(run.stepDetail)} | \`${run.runId}\` |`,
+          `| ${run.at} | ${cell(run.workflow)} | ${run.status} | ${steps} | ${
+            cell(run.stepDetail)
+          } | \`${run.runId}\` |`,
         );
       }
       if (ns.workflowRuns.truncated) {
         L.push("");
-        L.push(`_Itemized list truncated; ${ns.workflowRuns.total} runs total._`);
+        L.push(
+          `_Itemized list truncated; ${ns.workflowRuns.total} runs total._`,
+        );
       }
       L.push("");
       L.push("</details>");
@@ -1400,7 +1453,9 @@ function renderMarkdown(r: any): string {
       L.push("| --- | --- | --- | --- | --- |");
       for (const m of ns.methodRuns.runs) {
         L.push(
-          `| ${m.at} | ${cell(m.modelName || m.modelType)} | ${m.method} | ${m.status} | ${cell(m.narrative)} |`,
+          `| ${m.at} | ${
+            cell(m.modelName || m.modelType)
+          } | ${m.method} | ${m.status} | ${cell(m.narrative)} |`,
         );
       }
       if (ns.methodRuns.truncated) {
@@ -1424,7 +1479,9 @@ function renderMarkdown(r: any): string {
       L.push("| --- | --- | --- | --- | --- |");
       for (const m of ns.models) {
         L.push(
-          `| ${m.at} | ${cell(m.name)} | ${cell(m.type)} | v${m.version} | ${m.isNew ? "**new**" : "changed"} |`,
+          `| ${m.at} | ${cell(m.name)} | ${cell(m.type)} | v${m.version} | ${
+            m.isNew ? "**new**" : "changed"
+          } |`,
         );
       }
     }
@@ -1462,7 +1519,9 @@ function renderMarkdown(r: any): string {
       L.push("| --- | --- | --- | --- | --- |");
       for (const d of ns.dataWrites.items) {
         L.push(
-          `| ${d.at} | ${cell(d.modelType)} | ${cell(d.dataName)} | v${d.version} | ${d.bytes} |`,
+          `| ${d.at} | ${cell(d.modelType)} | ${
+            cell(d.dataName)
+          } | v${d.version} | ${d.bytes} |`,
         );
       }
       if (ns.dataWrites.truncated) {
@@ -1478,7 +1537,9 @@ function renderMarkdown(r: any): string {
     L.push("");
     L.push(
       `### Datastore footprint — ${ns.files.written} files written, ` +
-        `${ns.files.deleted} deleted, ${(ns.files.bytes / 1048576).toFixed(1)} MiB`,
+        `${ns.files.deleted} deleted, ${
+          (ns.files.bytes / 1048576).toFixed(1)
+        } MiB`,
     );
     L.push("");
     L.push("| subdir | files | bytes |");
@@ -1509,7 +1570,9 @@ function renderMarkdown(r: any): string {
       }
       if (ns.commands.truncated) {
         L.push("");
-        L.push(`_Itemized list truncated; ${ns.commands.total} commands total._`);
+        L.push(
+          `_Itemized list truncated; ${ns.commands.total} commands total._`,
+        );
       }
       L.push("");
       L.push("</details>");

@@ -5,12 +5,16 @@ vaults:
     type: local_encryption
     config:
       auto_generate: true
-upgradedAt: "2026-05-16T18:25:42.703Z"
+upgradedAt: "2026-12-13T04:48:37.878Z"
 repoId: 921ecec9-12e2-41ca-b70a-0dadb1a19de2
+# Where clients reach swamp serve (swampctl). syncRepo strips this key from
+# serve's own copy. On the v3 datastore, run commands still need --server.
+serverAddress: wss://10.0.0.163:9090
 autoGc: true
 driversDir: /home/keeb/git/ssh-driver
 datastore:
   type: "@keeb/mongodb-datastore"
+  format: 3
   config:
     uri: >-
       mongodb://10.0.0.12:27017/?replicaSet=rs0&authSource=admin&directConnection=true
@@ -21,7 +25,6 @@ datastore:
     namespace: proxmox-manager
 tools:
   - claude
-lastSkillMigrationWarning: "2026-06-26T04:32:16.684Z"
 trustedCollectives:
   - swamp
   - keeb

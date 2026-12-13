@@ -7,9 +7,9 @@
 // real glibc *beside* musl (the denoland/deno:alpine approach): Debian's
 // libc6 + libgcc-s1 in /usr/lib/x86_64-linux-gnu (a dir musl never searches)
 // with /lib64/ld-linux-x86-64.so.2 pointing at it. musl binaries are untouched.
-import { sshExec, sshExecRaw } from "./ssh.ts";
+import { run, scpTo, sshExec, sshExecRaw } from "./ssh.ts";
 
-export const MULTIARCH = "/usr/lib/x86_64-linux-gnu";
+const MULTIARCH = "/usr/lib/x86_64-linux-gnu";
 export const SWAMP_BIN = "/usr/local/bin/swamp";
 
 export const BASE_PACKAGES = [
@@ -25,18 +25,7 @@ export const BASE_PACKAGES = [
   "jq",
 ];
 
-export async function run(cmd: string, args: string[]) {
-  // @ts-ignore Deno
-  const out = await new Deno.Command(cmd, { args }).output();
-  const dec = new TextDecoder();
-  return {
-    code: out.code,
-    stdout: dec.decode(out.stdout),
-    stderr: dec.decode(out.stderr),
-  };
-}
-
-export function debianGlibcScript(suite = "trixie") {
+function debianGlibcScript(suite: string): string {
   const D = "https://deb.debian.org/debian";
   return [
     "set -e",
@@ -63,7 +52,7 @@ export async function ensureRuntime(
   host: string,
   user: string,
   opts: { packages?: string[]; suite?: string; force?: boolean } = {},
-) {
+): Promise<{ glibcInstalled: boolean }> {
   const pkgs = (opts.packages ?? BASE_PACKAGES).join(" ");
   await sshExec(host, user, `apk update -q && apk add -q ${pkgs}`);
   const have = await sshExecRaw(
@@ -71,10 +60,12 @@ export async function ensureRuntime(
     user,
     `[ "$(readlink /lib64/ld-linux-x86-64.so.2)" = "${MULTIARCH}/ld-linux-x86-64.so.2" ] && [ -f ${MULTIARCH}/libgcc_s.so.1 ]`,
   );
-  const installed = opts.force || have.code !== 0;
-  if (installed) await sshExec(host, user, debianGlibcScript(opts.suite));
+  const installed = opts.force === true || have.code !== 0;
+  if (installed) {
+    await sshExec(host, user, debianGlibcScript(opts.suite ?? "trixie"));
+  }
   const avx = await sshExecRaw(host, user, "grep -c -w avx2 /proc/cpuinfo");
-  if (avx.stdout.trim() === "0" || avx.code !== 0) {
+  if (avx.code !== 0 || avx.stdout.trim() === "0") {
     throw new Error(
       "no AVX2 on this VM — set cpu=host (fleet setConfig) and cold-restart; Deno spins at 100% on kvm64",
     );
@@ -82,38 +73,44 @@ export async function ensureRuntime(
   return { glibcInstalled: installed };
 }
 
-/** scp the local swamp binary (atomic replace) and prove it executes. */
-export async function pushBinary(host: string, user: string, localPath = "") {
-  let local = localPath;
-  if (!local) local = (await run("which", ["swamp"])).stdout.trim();
-  if (!local) throw new Error("no local swamp binary");
-  const scp = await run("scp", [
-    "-q",
-    "-o",
-    "StrictHostKeyChecking=no",
-    "-o",
-    "UserKnownHostsFile=/dev/null",
-    local,
-    `${user}@${host}:${SWAMP_BIN}.new`,
-  ]);
-  if (scp.code !== 0) throw new Error(`scp failed: ${scp.stderr}`);
-  await sshExec(
-    host,
-    user,
-    `chmod +x ${SWAMP_BIN}.new && mv ${SWAMP_BIN}.new ${SWAMP_BIN}`,
-  );
-  const v = await sshExecRaw(host, user, `timeout 120 ${SWAMP_BIN} --version 2>&1`);
-  if (v.code !== 0) {
-    throw new Error(`swamp does not execute (exit ${v.code}): ${v.stdout.slice(-800)}`);
-  }
-  return v.stdout.trim();
+async function localSwamp(localPath: string): Promise<string> {
+  const path = localPath || (await run("which", ["swamp"])).stdout.trim();
+  if (!path) throw new Error("no local swamp binary on PATH");
+  return path;
 }
 
-/** Same binary already there? (sha256 compare — 280MB copies add up.) */
-export async function binaryCurrent(host: string, user: string, localPath = "") {
-  let local = localPath;
-  if (!local) local = (await run("which", ["swamp"])).stdout.trim();
+/**
+ * Make SWAMP_BIN on the host the local swamp binary: skipped when the sha256
+ * already matches (280MB copies add up), otherwise an atomic scp+mv. Either
+ * way the remote binary must execute.
+ */
+export async function ensureBinary(
+  host: string,
+  user: string,
+  opts: { localPath?: string; force?: boolean } = {},
+): Promise<{ version: string; copied: boolean }> {
+  const local = await localSwamp(opts.localPath ?? "");
   const mine = (await run("sha256sum", [local])).stdout.split(" ")[0];
-  const theirs = await sshExecRaw(host, user, `sha256sum ${SWAMP_BIN} 2>/dev/null`);
-  return mine !== "" && theirs.stdout.split(" ")[0] === mine;
+  const theirs = (await sshExecRaw(host, user, `sha256sum ${SWAMP_BIN}`))
+    .stdout.split(" ")[0];
+  const copied = opts.force === true || mine === "" || mine !== theirs;
+  if (copied) {
+    await scpTo(host, user, local, `${SWAMP_BIN}.new`);
+    await sshExec(
+      host,
+      user,
+      `chmod +x ${SWAMP_BIN}.new && mv ${SWAMP_BIN}.new ${SWAMP_BIN}`,
+    );
+  }
+  const v = await sshExecRaw(
+    host,
+    user,
+    `timeout 120 ${SWAMP_BIN} --version 2>&1`,
+  );
+  if (v.code !== 0) {
+    throw new Error(
+      `swamp does not execute (exit ${v.code}): ${v.stdout.slice(-800)}`,
+    );
+  }
+  return { version: v.stdout.trim(), copied };
 }

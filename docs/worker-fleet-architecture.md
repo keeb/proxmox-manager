@@ -19,7 +19,7 @@ open. Day-to-day commands live in [CLAUDE.md](../CLAUDE.md).
 | Term | Meaning here |
 |------|--------------|
 | **VM fleet** (`fleet` behavior) | One `fleet` definition holding every Proxmox VM as a named resource (`fleet/<vm>`: vmid, status, ip, maxmem). Inventory. |
-| **Worker fleet / pool** (swamp) | Swamp workers enrolled with one fleet token (`homelab-pool`), auto-labeled `fleet=homelab-pool`, bound label `pool=homelab`. Compute. |
+| **Worker fleet / pool** (swamp) | Swamp workers enrolled with one fleet token (`homelab-pool-v3`), auto-labeled `fleet=homelab-pool-v3`, bound label `pool=homelab`. Compute. |
 
 The July thesis was that the two populations converge (every VM a worker). As
 built they don't yet: the pool is dedicated worker VMs (§4 D2).
@@ -59,8 +59,8 @@ fighting the laptop for the same locks.
           worker dials │ out (wss+h2)  │ --server          │ --server
             ┌──────────┴─────────┐  ┌──┴───────────────┐  ┌┴───────────────────┐
             │ worker pool        │  │ discord-bot      │  │ laptop             │
-            │ worker-01 (118) …  │  │ (slate, vmid 100)│  │ . swampctl.env     │
-            │ pool=homelab,      │  │ thin client as   │  │ admin token        │
+            │ worker-01 (118) …  │  │ (slate, vmid 100)│  │ --server, admin    │
+            │ pool=homelab,      │  │ thin client as   │  │ token (keeb-v3)    │
             │ vm=<name>          │  │ user:discord-bot │  │                    │
             └────────────────────┘  └──────────────────┘  └────────────────────┘
                           state for everyone:
@@ -89,10 +89,13 @@ fighting the laptop for the same locks.
 
 | Piece | Where | What it is |
 |---|---|---|
-| `@keeb/swamp/controller` | `swamp/local-models/extensions/models/swamp_controller.ts`, definition `swamp-controller` | `installRuntime`, `installBinary`, `syncRepo`, `configureServe`, `mintToken`, `mintWorkerToken`, `sshIdentity`, `authorizeKey`, `status` |
-| `@keeb/swamp/worker` | `swamp_worker.ts`, definition `swamp-workers` (one per pool, a resource per VM) | `enroll`, `drain` |
-| shared host lib | `lib/swamp_host.ts` | glibc-beside-musl runtime + binary push, used by both, so controller and workers can't drift |
-| workflows | `swamp/workflows/` | `create-alpine-vm` (building block), `create-swamp-controller`, `bootstrap-swamp-controller`, `create-swamp-worker`, `remove-swamp-worker`, `worker-smoke`, `authorize-controller-key`, `detach-pxe-persistence` |
+| `@keeb/swamp/controller` | `swamp/local-models/extensions/models/swamp_controller.ts`, definition `swamp-controller` | `installRuntime`, `installBinary`, `syncRepo`, `configureServe`, `stopServe`, `mintToken`, `mintWorkerToken`, `sshIdentity`, `authorizeKey`, `status` |
+| `@keeb/swamp/worker` | `swamp_worker.ts`, definition `swamp-workers` (one per pool, a resource per VM) | `enroll` (installs the pool key), `drain`, `poolIdentity` (the pool's shared SSH key, private half vaulted) |
+| `@keeb/swamp/pool` | `swamp_pool.ts`, definition `worker-pool` | `reconcile`: the autoscaler (D5) |
+| `@keeb/swamp/worker-host` | `worker_host.ts`, no definition: `fanOut` lanes use `behaviorType` + `behaviorName: worker-host` | runs **on** the worker: `selfTest`, `patch` |
+| `@keeb/fleet/health` | `fleet_health.ts`, definition `fleetHealth` | `probe`: in-guest health of every running VM, run from the pool |
+| shared libs | `lib/swamp_host.ts`, `lib/ssh.ts` | glibc-beside-musl runtime + `ensureBinary`, and the one SSH/scp/rsync transport, shared so controller and workers can't drift |
+| workflows | `swamp/workflows/` | `create-alpine-vm` (building block), `create-swamp-controller`, `bootstrap-swamp-controller`, `create-swamp-worker`, `remove-swamp-worker`, `worker-smoke`, `authorize-controller-key`, `detach-pxe-persistence`; pool: `authorize-pool-key`, `scale-worker-pool`, `upgrade-swamp-workers`, `patch-swamp-workers`, `fleet-health` |
 | grants | `swamp/grants/discord-bot.yaml` | the bot's scoped principal |
 | reports | `local-models/extensions/reports/fleet_report.ts` | `@keeb/fleet-report`, rendered by every metrics tick, posted daily to #clankers |
 | monitoring | `@keeb/monitoring/hub syncTargets` | dynamic Prometheus `fleet.json` file_sd from each tick's `fleet.sync` |
@@ -113,7 +116,7 @@ datastore. Cost: keeb-dev-02 auto-starts nothing after power loss, so swampctl
 ### D2 — Workers are a dedicated elastic pool *(partially built)*
 **Built:** `create-swamp-worker` makes a worker from nothing in ~70s;
 `remove-swamp-worker` drains it, parks it, or destroys it behind an approval gate
-that shows the vmid. One fleet enrollment token (`homelab-pool`, unlimited
+that shows the vmid. One fleet enrollment token (`homelab-pool-v3` since the v3 migration, unlimited
 enrollments, bound label `pool=homelab`); each worker adds `vm=<name>`.
 **Not built:** baking enrollment into the gold image so every PXE VM is a worker.
 Game VMs are not workers.
@@ -124,16 +127,49 @@ Game VMs are not workers.
 `collect-game-metrics` as a report; `mms-inventory` (its image had been missing
 for months) and `setup-fleet-report` were deleted.
 
-### D4 — Per-VM work is placed, not SSH'd *(not built)*
-Routine per-VM steps (game metrics, game start/stop) still SSH from where the
-step runs — now swampctl, using its own key, which is in the PXE overlay so new
-VMs trust it. Placement works (`worker-smoke` dispatches `fleet.sync` to a pool
-worker) but needs D2's "game VM is a worker" before game steps can run on their
-own box.
+### D4 — Per-VM work runs on the pool *(built 2026-12-12; "on its own box" not built)*
+**Built:** the pool has its own SSH identity, separate from the controller's
+key: one ed25519 key per pool, minted once by `swamp-workers.poolIdentity`
+with the private half in the vault, and installed by `enroll` on every worker.
+Because the key belongs to the pool rather than to each worker, a new worker
+needs no per-VM authorization, and rotating the key (`poolIdentity rotate=true`
+→ `authorize-pool-key` → `upgrade-swamp-workers`) revokes the whole pool at once.
+`authorize-pool-key` pushes the public half from the controller onto every
+running VM **except swampctl** (the pool never gets root on the control plane).
+With that, routine fleet work moved off the controller:
+`collect-game-metrics` places its per-server collection on `pool=homelab`
+(a controller-side `pool-reach` step re-authorizes running game VMs each tick,
+so a server booted since the last tick is covered), and `fleet-health` probes
+every running VM from a worker.
+**Not built:** D2's "game VM is a worker", so game steps still SSH to their
+VM instead of running on it.
 
-### D5 — Scale-from-zero *(not built)*
-Pool capacity is added and removed by workflow, not by demand. The next step is a
-reconcile loop: watch `swamp worker queue` and boot/park pool VMs.
+### D5 — The pool scales itself *(built 2026-12-12)*
+`scale-worker-pool` (every 5 min) runs `worker-pool.reconcile`, one method
+that takes every lock once (no forEach of start/stop steps):
+- **Supply:** members are `swamp-workers` records whose VM is still in
+  `fleet` (fleet tombstones excluded). Live state comes from CEL
+  `workers.connected()`: control-plane worker records are invisible to
+  `data.*` and `readModelData`, so the workflow passes them in.
+- **Demand:** the scaler starts a member when every connected slot is busy
+  (saturation) or when fewer than `max(min, want)` members are running.
+  `want` is explicit demand: a burst workflow nests
+  `scale-worker-pool --input want=N` before placing work. Queue depth would be
+  a better signal, but `worker.queue.list` is root-admin (`access:*`) only,
+  so the scaler doesn't use it.
+- **RAM guard:** each start must pass `fleetPolicy.admit`, the same rule game
+  starts obey (node free RAM after the VM's maxmem must exceed a reserve). On a
+  32G node, a burst worker can never starve a game server. A refused admit is
+  recorded as a `hold` action.
+- **Scale-down:** a member above the floor that has been idle for
+  `idleMinutes` (20) with no dispatches in flight is drained, then stopped.
+  Its disk and enrollment identity are kept, and it re-dials on boot.
+  `lastSeenAt` only advances when a worker takes a job, so the scaler records
+  its own `startedAt` to give a member it just booted a grace period.
+- **Floor:** `min: 1`, so worker-01 stays up and scheduled work lands there.
+  Burst members such as worker-02 (2G/2c) stay parked until needed.
+Each decision is written to data `worker-pool/homelab` (spec `state`):
+members, slot load, node free RAM, actions and why.
 
 ### D6 — The bot is a thin client *(built, interim form)*
 The bot's `swamp` calls run on swampctl as `user:discord-bot`: read anything; run
@@ -141,14 +177,44 @@ only game workflows and `sync-fleet`; `create-*`/`delete-*`/`remove-*`/`deploy-*
 explicitly denied. The webhook/MCP form (no long-running process shelling out)
 is still later.
 
-### D7 — Drain grace *(open)*
-`drain` stops the OpenRC service (in-flight dispatches finish). No explicit grace
-or `--idle-timeout` is configured yet.
+### D7 — Drain policy lives in the scaler, not the worker *(built 2026-12-12)*
+`drain` stops the OpenRC service (in-flight dispatches finish). Workers run
+without `--idle-timeout`: a worker that exits on idle leaves a running VM
+behind it, so the scaler decides idleness from swamp's own records (no
+dispatches, no job within `idleMinutes`) and then drains **and** stops the VM.
+
+### D11 — The pool maintains itself *(built 2026-12-12)*
+`worker-host` methods run on the worker that the step is dispatched to:
+- `worker-smoke`'s `every-worker` fan-out job runs a `selfTest` lane on each
+  connected worker. It checks that swamp runs, that disk and memory are
+  healthy, and that the pool key reaches gold-image.
+- `patch-swamp-workers` is a `fanOut` with rollout `[1, 100%]` and
+  `maxFailures: 0`. Each worker runs `apk upgrade` on itself, then a
+  `selfTest`. With `reboot=true` it reboots 60s after its lane finishes and
+  re-dials under the same identity.
+- `upgrade-swamp-workers` re-enrolls every running member from the
+  controller, one at a time. That covers the binary (sha-compared), tokens,
+  CA and pool key. Run it after `bootstrap-swamp-controller` ships a new
+  binary.
 
 ### D8 — Pin single-resource work *(principle stands)*
 `fleet.sync` (one Proxmox API) and the infinity COW pipeline (one disk) must not
 fan out. With placement, pin them by label rather than spreading them across the
 pool.
+
+### D9 — Datastore format 3; serve holds the writer lease *(built 2026-12-11)*
+The Mongo datastore moved to swamp's v3 commit-log format. swampctl's serve
+holds the writer lease; a laptop checkout is a member whose upstream is serve.
+Consequences: client commands reach serve only with an explicit
+`--server` (the `SWAMP_SERVE_URL` env alone runs them locally against the
+upstream), the laptop can't read the vault locally (its admin token `keeb-v3`
+lives in `~/.config/swamp/swampctl.token`), and the worker pool re-enrolled
+with a new token, `homelab-pool-v3`.
+
+### D10 — The VM fleet authenticates itself *(built 2026-12-12)*
+`@keeb/proxmox/vm` takes the vaulted Proxmox password and logs in per method,
+so the `keebDev02.auth` step that opened every workflow is gone. The node
+behavior remains for node-level reads.
 
 ### Decisions the July proposal didn't anticipate
 - **swamp on Alpine needs real glibc.** `gcompat` lacks `__res_init`; sgerrand's
@@ -180,21 +246,13 @@ pool.
 
 ## 5. Operating it
 
-| Task | Command |
-|---|---|
-| Point the laptop at the orchestrator | `. ~/.config/swamp/swampctl.env` |
-| Ship repo edits | `swamp behavior run swamp-controller syncRepo` (workflows hot-reload) |
-| Ship model/report code changes | `syncRepo`, then **locally** `swamp behavior run swamp-controller configureServe` (restarts serve) |
-| New swamp binary on the controller | `swamp workflow run bootstrap-swamp-controller` |
-| Rebuild the controller from nothing | `swamp workflow run create-swamp-controller`, then `mintToken` for `keeb` |
-| Add / remove capacity | `swamp workflow run create-swamp-worker --input vmName=worker-NN` · `remove-swamp-worker --input vmName=… [--input destroy=true]` |
-| Prove the pool | `swamp workflow run worker-smoke` · `swamp worker list` · `swamp worker verify` |
-| Health | `swamp behavior run swamp-controller status` · `swamp workflow schedule list` · `swamp run history --active` |
-| Give the controller SSH to a host | `swamp workflow run authorize-controller-key` (locally), then `deploy-apkovl` |
-| Redeploy the bot | `swamp workflow run deploy-bot` (through serve) |
+Commands live in [CLAUDE.md](../CLAUDE.md) ("Run against swampctl" and
+"Control plane & elastic workers"). Since the v3 datastore every client command
+needs an explicit `--server` (D9).
 
 **After a power loss:** start swampctl (117) and worker-01 (118). Serve starts on
-boot; workers reconnect on boot.
+boot; workers reconnect on boot. Burst members (worker-02, 119) need nothing:
+the scaler starts them when there is demand.
 
 ---
 
@@ -202,11 +260,13 @@ boot; workers reconnect on boot.
 
 1. **Game VMs as workers** (D2 + D4): bake the fleet token into the gold image,
    then place per-VM game steps on their own box and retire routine SSH.
-2. **Reconcile loop** (D5): demand from `swamp worker queue`, supply from
-   `swamp worker list`, actuators `fleet.start`/`fleet.stop`; a scheduled tick
-   plus webhook fast-paths.
+2. **Queue-driven scale-up** (D5): today demand is saturation plus explicit
+   `want`. Reading `swamp worker queue` needs a narrower grant than
+   `access:*`; a webhook fast-path would also remove the up-to-5-minute lag.
 3. **Bot via webhook/MCP** instead of a process shelling out to the CLI (D6).
-4. **Drain policy** — `--idle-timeout` / grace for pool workers (D7).
+4. **Act on fleet-health findings**: clock skew (no NTP on several VMs),
+   VMs without node-exporter, and pending updates on non-pool VMs. Today they
+   are reported, not fixed.
 5. **Interrupted runs** — the Mongo datastore has no atomic control-plane store,
    so serve won't auto-continue a run cut off by a restart (`swamp workflow
    recover`).
@@ -224,7 +284,9 @@ boot; workers reconnect on boot.
 - ✂ 12,012 orphaned run records
 - ✔ every new VM appears in Prometheus, Loki and the dashboards with no registration
 - ✔ the fleet report is rendered from model data and posted by a model method
-- ✔ worker capacity is created and destroyed by workflow in about a minute
+- ✔ worker capacity is created and destroyed by workflow in about a minute (worker-02: 78s)
+- ✔ the pool scales itself: burst members unpark on saturation, park when idle, and are RAM-admitted like game servers
+- ✔ the pool has work: game metrics every 10 min, hourly in-guest fleet health, and self-patching
 
 ---
 
@@ -232,5 +294,4 @@ boot; workers reconnect on boot.
 
 - swamp design: `~/git/swamp/design/enablers/remote-execution.md`,
   `design/primitives/serve.md`, `design/primitives/workflows.md`
-- [sync-fleet-dataflow.md](./sync-fleet-dataflow.md) — how the VM fleet is synced
 - [../CLAUDE.md](../CLAUDE.md) — commands and operational facts

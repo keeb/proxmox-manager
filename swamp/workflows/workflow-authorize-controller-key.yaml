@@ -2,15 +2,16 @@ id: 8c2e5a14-3b7f-4d96-a1e0-5f9b2c7d4e81
 name: authorize-controller-key
 description: >-
   Give the control plane SSH reach: ensure swampctl has its own key, then
-  append it to root's authorized_keys on the listed fleet VMs in one fan-out
-  (stopped VMs have no IP and are skipped), plus user@host extras (hancock). Include gold-image, then run
-  deploy-apkovl, and every future PXE/Alpine VM inherits the key.
+  append it to root's authorized_keys on fleet VMs in one fan-out (default:
+  every running fleet VM, from fleet data), plus user@host extras (hancock).
+  Follow with deploy-apkovl so every future PXE/Alpine VM inherits the key.
 inputs:
   properties:
     vms:
       type: array
       items: { type: string }
-      default: [gold-image, tftp-server, evolution, calamity, allthemons, infinity, palworld, slate]
+      default: []
+      description: Fleet VM names; empty = every VM the fleet currently reports running
     extraHosts:
       type: array
       description: "Non-fleet hosts as user@ip (e.g. keeb@10.0.0.12 for hancock's Prometheus/Loki)"
@@ -24,6 +25,7 @@ jobs:
           type: model_method
           modelIdOrName: swamp-controller
           methodName: sshIdentity
+        dependsOn: []
       - name: authorize
         task:
           type: model_method
@@ -31,7 +33,10 @@ jobs:
           methodName: authorizeKey
           inputs:
             publicKey: ${{ data.latest("swamp-controller", "ssh-identity").attributes.publicKey }}
-            hosts: ${{ inputs.vms.map(v, data.latest("fleet", v).?attributes.?ip.orValue("")) }}
+            hosts: >-
+              ${{ size(inputs.vms) > 0
+                ? inputs.vms.map(v, data.latest("fleet", v).?attributes.?ip.orValue(""))
+                : data.query('modelName == "fleet" && specName == "vm" && attributes.status == "running"').map(r, r.attributes.?ip.orValue("")) }}
         dependsOn:
           - step: identity
             condition: { type: succeeded }
@@ -51,3 +56,4 @@ jobs:
         dependsOn:
           - step: identity
             condition: { type: succeeded }
+version: 1

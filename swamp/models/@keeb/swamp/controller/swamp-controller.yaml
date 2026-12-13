@@ -1,12 +1,12 @@
 type: '@keeb/swamp/controller'
-typeVersion: 2026.12.09.1
+typeVersion: 2026.12.12.1
 id: 858b98bd-5fa2-4ec5-ba3d-39a3e8098689
 name: swamp-controller
 version: 1
 tags:
   role: control-plane
 globalArguments:
-  sshHost: '${{ data.latest("fleet", "swampctl").attributes.ip }}'
+  sshHost: '${{ data.latest("fleet", "swampctl").?attributes.?ip.orValue(null) }}'
   sshUser: root
 methods:
   configureServe:

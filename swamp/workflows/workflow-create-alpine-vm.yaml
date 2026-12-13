@@ -1,13 +1,7 @@
 id: 34bde26b-2ade-4953-8572-0c590ba9d7ea
 name: create-alpine-vm
 description: >-
-  Stateful Alpine VM from scratch: fleet.create, cpu=host (Deno/swamp need
-  AVX — kvm64 spins at 100%), PXE boot, install Alpine to disk, flip to
-  disk-first, cold-restart. Safe to re-run: if the VM already existed
-  (create.outputs.created == false) every install step is guarded off and the
-  run just makes sure it's up — it never PXE-installs over a live disk.
-  Ends with setup-monitoring, so every new VM appears in Grafana automatically.
-  Building block nested by create-swamp-controller and create-swamp-worker.
+  Stateful Alpine VM from scratch: fleet.create, cpu=host (Deno/swamp need AVX — kvm64 spins at 100%), PXE boot, install Alpine to disk, flip to disk-first, cold-restart. Safe to re-run: if the VM already existed (create.outputs.created == false) every install step is guarded off and the run just makes sure it's up — it never PXE-installs over a live disk. Ends with setup-monitoring, so every new VM appears in Grafana automatically. Building block nested by create-swamp-controller and create-swamp-worker.
 tags:
   role: building-block
 inputs:
@@ -23,15 +17,10 @@ inputs:
     diskSize:
       type: number
       default: 20
-  required: [vmName]
+  required: [ vmName ]
 jobs:
   - name: provision
     steps:
-      - name: auth
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
       - name: create
         task:
           type: model_method
@@ -42,9 +31,7 @@ jobs:
             memory: ${{ inputs.memory }}
             cores: ${{ inputs.cores }}
             diskSize: ${{ inputs.diskSize }}
-        dependsOn:
-          - step: auth
-            condition: { type: succeeded }
+        dependsOn: []
       # --- fresh-VM path: every step below is guarded on created ---
       - name: cpu-host
         guard: ${{ !steps.create.outputs.created }}

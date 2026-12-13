@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// curseforge-scraper.js — called by the swamp @user/curseforge/modpack model.
+// curseforge-scraper.js — called by the @keeb/curseforge/modpack model.
 //
 // Uses a persistent chromium userDataDir so Cloudflare clearance cookies survive
 // between runs. Once the context is warmed, we drive curseforge's internal JSON
@@ -9,14 +9,10 @@
 //   node curseforge-scraper.js <method> <argsJson>
 //
 // Methods + args (argsJson is process.argv[3], not stdin):
-//   resolveProjectId  { slug, userDataDir, headless }
-//   listMainFiles     { slug, userDataDir, headless, pageSize? }
-//   listServerPacks   { slug, userDataDir, headless, pageSize? }
-//     -> walks the main-file list, fetches additional-files for each main
-//        file whose hasServerPack=true, returns each server pack with the
-//        parent main file's metadata attached.
 //   discoverLatest    { slug, userDataDir, headless }
-//     -> shorthand for "latest server pack". Returns one entry or null.
+//     -> walks the newest main files, fetches additional-files for each one
+//        with hasServerPack=true, and returns the newest server pack (with
+//        the parent main file's metadata attached) or null.
 //   download          { slug, fileId, userDataDir, headless, downloadDir, downloadFilename? }
 //     -> triggers a browser-initiated download via the page's /download/<id>
 //        endpoint and saves it locally.
@@ -113,7 +109,7 @@ async function listMainFilesPage(page, projectId, pageSize = 50) {
   return j.data || [];
 }
 
-async function listServerPacksImpl(page, projectId, pageSize) {
+async function serverPacks(page, projectId, pageSize) {
   const mains = await listMainFilesPage(page, projectId, pageSize);
   const out = [];
   for (const main of mains) {
@@ -145,41 +141,12 @@ async function listServerPacksImpl(page, projectId, pageSize) {
 
 // ----- methods --------------------------------------------------------------
 
-async function resolveProjectId(args) {
-  const ctx = await launchContext(args.userDataDir, args.headless);
-  try {
-    const page = await ctx.newPage();
-    const projectId = await extractProjectId(page, args.slug);
-    return { slug: args.slug, projectId };
-  } finally { await ctx.close(); }
-}
-
-async function listMainFiles(args) {
-  const ctx = await launchContext(args.userDataDir, args.headless);
-  try {
-    const page = await ctx.newPage();
-    const projectId = await extractProjectId(page, args.slug);
-    const files = await listMainFilesPage(page, projectId, args.pageSize || 50);
-    return { projectId, files };
-  } finally { await ctx.close(); }
-}
-
-async function listServerPacks(args) {
-  const ctx = await launchContext(args.userDataDir, args.headless);
-  try {
-    const page = await ctx.newPage();
-    const projectId = await extractProjectId(page, args.slug);
-    const files = await listServerPacksImpl(page, projectId, args.pageSize || 50);
-    return { projectId, files };
-  } finally { await ctx.close(); }
-}
-
 async function discoverLatest(args) {
   const ctx = await launchContext(args.userDataDir, args.headless);
   try {
     const page = await ctx.newPage();
     const projectId = await extractProjectId(page, args.slug);
-    const files = await listServerPacksImpl(page, projectId, 20);
+    const files = await serverPacks(page, projectId, 20);
     if (files.length === 0) return { projectId, file: null };
     // server packs come ordered by main-file dateCreated desc
     return { projectId, file: files[0] };
@@ -241,9 +208,6 @@ async function main() {
   const args = argsJson ? JSON.parse(argsJson) : {};
   let result;
   switch (method) {
-    case "resolveProjectId": result = await resolveProjectId(args); break;
-    case "listMainFiles":    result = await listMainFiles(args); break;
-    case "listServerPacks":  result = await listServerPacks(args); break;
     case "discoverLatest":   result = await discoverLatest(args); break;
     case "download":         result = await download(args); break;
     case "warmup":           result = await warmup(args); break;

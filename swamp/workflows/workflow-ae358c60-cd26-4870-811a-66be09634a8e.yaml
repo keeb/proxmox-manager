@@ -1,6 +1,9 @@
 id: ae358c60-cd26-4870-811a-66be09634a8e
 name: check-infinity-update
-description: Hit CurseForge for the latest Project Infinity server pack and record it. Read with `swamp data get projectInfinityModpack project-infinity-0-1`.
+description: >-
+  Hit CurseForge for the latest Project Infinity server pack and record it.
+  Read with
+  `swamp data query 'behavior("projectInfinityModpack") && name == "project-infinity-0-1"' --select content`.
 tags: {}
 jobs:
   - name: main
@@ -12,9 +15,4 @@ jobs:
           type: model_method
           modelIdOrName: projectInfinityModpack
           methodName: discoverLatest
-        dependsOn: []
-        weight: 0
-        allowFailure: false
-    dependsOn: []
-    weight: 0
 version: 1

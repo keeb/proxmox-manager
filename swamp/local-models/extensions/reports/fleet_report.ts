@@ -1,7 +1,6 @@
 // @keeb/fleet-report — workflow-scope report rendered by every
 // collect-game-metrics run (posted daily to #clankers by post-fleet-report).
-// Layout follows the original slate fleet-report.sh (Running/Stopped tables
-// with totals, Fleet Summary, per-server Game Server Telemetry); data comes
+// Layout: Running/Stopped tables with totals, Fleet Summary, per-server Game Server Telemetry); data comes
 // from this run's own outputs — fleet.sync's per-VM records and each game
 // server's collectMetrics — so every configured server appears, not a
 // hardcoded list. Servers skipped because their VM is stopped show OFFLINE
@@ -18,10 +17,46 @@ type Step = {
   dataHandles?: Handle[];
 };
 
+type Row = Record<string, unknown>;
+
+/** The slice of the report context this report uses. */
+interface ReportContext {
+  stepExecutions: Step[];
+  workflowRunId: string;
+  workflowStatus: string;
+  dataRepository: {
+    getContent(
+      modelType: string,
+      modelId: string,
+      name: string,
+      version?: number,
+    ): Promise<Uint8Array | null>;
+    findAllForModel(
+      modelType: string,
+      modelId: string,
+    ): Promise<Array<{ name: string; version: number; createdAt?: string }>>;
+  };
+  definitionRepository: {
+    findByNameGlobal(
+      name: string,
+    ): Promise<{ type: unknown; definition: { id: unknown } } | null>;
+  };
+}
+
 const dec = new TextDecoder();
 
-async function read(ctx, modelType: string, modelId: string, h: Handle) {
-  const raw = await ctx.dataRepository.getContent(modelType, modelId, h.name, h.version);
+async function read(
+  ctx: ReportContext,
+  modelType: string,
+  modelId: string,
+  h: { name: string; version: number },
+): Promise<Row | null> {
+  const raw = await ctx.dataRepository.getContent(
+    modelType,
+    modelId,
+    h.name,
+    h.version,
+  );
   if (!raw) return null;
   try {
     return JSON.parse(dec.decode(raw));
@@ -31,7 +66,11 @@ async function read(ctx, modelType: string, modelId: string, h: Handle) {
 }
 
 /** Newest data record of a game-server behavior that is a metrics snapshot. */
-async function lastCheck(ctx, modelType: string, modelId: string) {
+async function lastCheck(
+  ctx: ReportContext,
+  modelType: string,
+  modelId: string,
+): Promise<Row | null> {
   let all: Array<{ name: string; version: number; createdAt?: string }> = [];
   try {
     all = await ctx.dataRepository.findAllForModel(modelType, modelId);
@@ -64,13 +103,16 @@ export const report = {
     "Fleet snapshot (running/stopped VMs, memory totals, summary) + per-game-server telemetry",
   scope: "workflow",
   labels: ["fleet", "homelab"],
-  execute: async (ctx) => {
-    const steps = ctx.stepExecutions as Step[];
-    const vms: Array<Record<string, unknown>> = [];
-    const games: Array<Record<string, unknown>> = [];
+  execute: async (ctx: ReportContext) => {
+    const steps = ctx.stepExecutions;
+    const vms: Row[] = [];
+    const games: Row[] = [];
 
     for (const s of steps) {
-      if (s.methodName === "sync" && s.modelType?.endsWith("proxmox/vm") && s.status === "succeeded") {
+      if (
+        s.methodName === "sync" && s.modelType?.endsWith("proxmox/vm") &&
+        s.status === "succeeded"
+      ) {
         for (const h of s.dataHandles ?? []) {
           const d = await read(ctx, s.modelType, s.modelId, h);
           if (d) vms.push(d);
@@ -84,19 +126,27 @@ export const report = {
       let modelType = s.modelType || "";
       let modelId = s.modelId || "";
       if (!modelId) {
-        const found = await ctx.definitionRepository.findByNameGlobal(server).catch(() => null);
+        const found = await ctx.definitionRepository.findByNameGlobal(server)
+          .catch(() => null);
         if (found) {
           modelType = String(found.type);
           modelId = String(found.definition.id);
         }
       }
-      let metrics: Record<string, unknown> | null = null;
-      for (const h of s.dataHandles ?? []) metrics = (await read(ctx, modelType, modelId, h)) ?? metrics;
+      let metrics: Row | null = null;
+      for (const h of s.dataHandles ?? []) {
+        metrics = (await read(ctx, modelType, modelId, h)) ?? metrics;
+      }
       if (!metrics && modelType && modelId) {
         // skipped (VM stopped) or failed: fall back to the server's last recorded check
         metrics = await lastCheck(ctx, modelType, modelId);
       }
-      games.push({ server, type: modelType, status: s.status, ...(metrics ?? {}) });
+      games.push({
+        server,
+        type: modelType,
+        status: s.status,
+        ...(metrics ?? {}),
+      });
     }
 
     vms.sort((a, b) => String(a.vmName).localeCompare(String(b.vmName)));
@@ -106,23 +156,41 @@ export const report = {
     const memRun = running.reduce((n, v) => n + gb(v.maxmem as number), 0);
     const memStop = stopped.reduce((n, v) => n + gb(v.maxmem as number), 0);
 
-    const row = (v) =>
-      `| ${v.status === "running" ? `**${v.vmName}**` : v.vmName} | ${v.vmid} | ${v.status} | ${v.status === "running" ? v.ip ?? "-" : "-"} | ${gb(v.maxmem as number) ? `${gb(v.maxmem as number)}GB` : "-"} |`;
-    const table = (rows) =>
-      ["| VM | VMID | Status | IP | Memory |", "|:---|-----:|:-------|:---|-------:|", ...rows.map(row)].join("\n");
+    const row = (v: Row) =>
+      `| ${
+        v.status === "running" ? `**${v.vmName}**` : v.vmName
+      } | ${v.vmid} | ${v.status} | ${
+        v.status === "running" ? v.ip ?? "-" : "-"
+      } | ${gb(v.maxmem as number) ? `${gb(v.maxmem as number)}GB` : "-"} |`;
+    const table = (rows: Row[]) =>
+      [
+        "| VM | VMID | Status | IP | Memory |",
+        "|:---|-----:|:-------|:---|-------:|",
+        ...rows.map(row),
+      ].join("\n");
 
-    const gameSection = (g) => {
+    const gameSection = (g: Row) => {
       const label = GAME_LABEL[String(g.type)] ?? "game";
       const online = g.status === "succeeded" && g.serverRunning === true;
       const players = Array.isArray(g.players) ? g.players : [];
       const lines = [`### ${g.server} (${label})`, ""];
       if (online) {
         lines.push("- Status: **ONLINE**");
-        lines.push(`- Players: ${g.online ?? 0}${g.max !== undefined ? `/${g.max}` : ""}`);
+        lines.push(
+          `- Players: ${g.online ?? 0}${
+            g.max !== undefined ? `/${g.max}` : ""
+          }`,
+        );
         if (players.length) lines.push(`- Online: ${players.join(", ")}`);
       } else {
         lines.push(
-          `- Status: **OFFLINE**${g.status === "skipped" ? " (VM stopped)" : g.status === "failed" ? " (collection failed)" : ""}`,
+          `- Status: **OFFLINE**${
+            g.status === "skipped"
+              ? " (VM stopped)"
+              : g.status === "failed"
+              ? " (collection failed)"
+              : ""
+          }`,
         );
       }
       lines.push(`- Last check: ${g.timestamp ?? "-"}`);
@@ -132,7 +200,9 @@ export const report = {
     const md = [
       `# Fleet Report`,
       ``,
-      `_Generated: ${new Date().toISOString()} · run ${ctx.workflowRunId.slice(0, 8)} · ${ctx.workflowStatus}_`,
+      `_Generated: ${new Date().toISOString()} · run ${
+        ctx.workflowRunId.slice(0, 8)
+      } · ${ctx.workflowStatus}_`,
       ``,
       `## Running VMs (${running.length})`,
       ``,
@@ -157,7 +227,9 @@ export const report = {
       ``,
       `## Game Server Telemetry`,
       ``,
-      ...(games.length ? games.map(gameSection).join("\n\n").split("\n") : ["_No game servers configured._"]),
+      ...(games.length
+        ? games.map(gameSection).join("\n\n").split("\n")
+        : ["_No game servers configured._"]),
       ``,
     ].join("\n");
 

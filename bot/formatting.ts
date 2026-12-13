@@ -7,11 +7,9 @@ const COLOR_ERROR = 0xcc0000; // red
 export interface WorkflowStep {
   name: string;
   description: string;
-  methodName: string;
-  modelName: string;
 }
 
-type StepStatus = "pending" | "in_progress" | "done" | "failed";
+export type StepStatus = "pending" | "in_progress" | "done" | "failed";
 
 function actionVerb(action: string, tense: "past" | "present"): string {
   const verbs: Record<string, [string, string]> = {
@@ -20,6 +18,9 @@ function actionVerb(action: string, tense: "past" | "present"): string {
     stop: ["Stopped", "Stopping"],
     update: ["Updated", "Updating"],
     status: ["Checked", "Checking"],
+    op: ["Opped", "Opping"],
+    deop: ["Deopped", "Deopping"],
+    list: ["Listed", "Listing"],
   };
   const [past, present] = verbs[action] ?? [action, action];
   return tense === "past" ? past : present;
@@ -32,16 +33,16 @@ export function workflowStepsEmbed(
   statuses: StepStatus[],
   errorDetail?: string,
 ): EmbedBuilder {
-  const allDone = statuses.every(s => s === "done");
-  const hasFailed = statuses.some(s => s === "failed");
+  const allDone = statuses.every((s) => s === "done");
+  const hasFailed = statuses.some((s) => s === "failed");
 
-  const title = allDone ? `${actionVerb(action, "past")} ${vmName}` :
-                hasFailed ? `Failed to ${action} ${vmName}` :
-                `${actionVerb(action, "present")} ${vmName}...`;
+  const title = allDone
+    ? `${actionVerb(action, "past")} ${vmName}`
+    : hasFailed
+    ? `Failed to ${action} ${vmName}`
+    : `${actionVerb(action, "present")} ${vmName}...`;
 
-  const color = allDone ? COLOR_SUCCESS :
-                hasFailed ? COLOR_ERROR :
-                COLOR_PENDING;
+  const color = allDone ? COLOR_SUCCESS : hasFailed ? COLOR_ERROR : COLOR_PENDING;
 
   const icons: Record<StepStatus, string> = {
     pending: "\u2b1c",
@@ -101,25 +102,25 @@ export function accessDeniedEmbed(roleName: string): EmbedBuilder {
 
 interface VmInfo {
   vmid: number;
-  name?: string;
+  name: string;
   status: string;
 }
 
 export function vmListEmbed(vms: VmInfo[]): EmbedBuilder {
   const sorted = [...vms].sort((a, b) => a.vmid - b.vmid);
-  const lines = sorted.map((vm) => {
-    const name = vm.name || "(unnamed)";
-    return `\`${vm.vmid}\` **${name}** — ${vm.status}`;
-  });
+  const lines = sorted.map((vm) => `\`${vm.vmid}\` **${vm.name}** — ${vm.status}`);
 
   return new EmbedBuilder()
-    .setTitle("Proxmox VMs")
+    .setTitle("Game Server VMs")
     .setDescription(lines.join("\n") || "No VMs found")
     .setColor(0x3366cc)
     .setTimestamp();
 }
 
-export function statusEmbed(vmName: string, data: { serverRunning: boolean; online?: number | null; max?: number | null; players?: string[] }): EmbedBuilder {
+export function statusEmbed(
+  vmName: string,
+  data: { serverRunning: boolean; online?: number | null; max?: number | null; players?: string[] },
+): EmbedBuilder {
   if (!data.serverRunning) {
     return new EmbedBuilder()
       .setTitle(`${vmName} — Offline`)
@@ -147,16 +148,27 @@ export function statusEmbed(vmName: string, data: { serverRunning: boolean; onli
     .setTimestamp();
 }
 
-export function helpEmbed(prefix: string): EmbedBuilder {
+export function helpEmbed(prefix: string, linking = false): EmbedBuilder {
   return new EmbedBuilder()
-    .setTitle("Proxmox Bot Commands")
+    .setTitle("Game Server Bot Commands")
     .setDescription([
-      `\`${prefix}start <vm>\` — Start a VM`,
-      `\`${prefix}stop <vm>\` — Stop a VM`,
-      `\`${prefix}reboot <vm>\` — Reboot a VM (stop + start)`,
-      `\`${prefix}update <vm>\` — Update a service (pull + restart)`,
+      `\`${prefix}start <vm> [force]\` — Boot the VM and start the server (refused if RAM is short; \`force\` boots anyway)`,
+      `\`${prefix}stop <vm>\` — Stop the server and power off the VM`,
+      `\`${prefix}reboot <vm>\` — Stop, then start`,
+      `\`${prefix}update <vm>\` — Update the server (pull + restart; Terraria)`,
       `\`${prefix}status <vm>\` — Show server status and players`,
-      `\`${prefix}list\` — List all VMs`,
+      `\`${prefix}op <vm> <player>\` — Grant operator (Minecraft)`,
+      `\`${prefix}deop <vm> <player>\` — Revoke operator (Minecraft)`,
+      `\`${prefix}list\` — List game server VMs (refreshes the fleet and server list)`,
+      `\`${prefix}hold <vm> [hours]\` — Keep a server from being idle-stopped (default 4h, 0 clears)`,
+      `\`${prefix}spawn <name> [hours]\` — Throwaway Alpine VM sbx-<name>, deleted when its lease ends (default 4h)`,
+      `\`${prefix}extend <name> [hours]\` / \`${prefix}release <name>\` / \`${prefix}sandboxes\` — Manage sandboxes`,
+      ...(linking
+        ? [
+          `\`${prefix}link\` / \`${prefix}unlink\` — Run your commands as your own swamp-club account (consent link by DM)`,
+        ]
+        : []),
+      `_Servers with nobody online for 30 min are stopped automatically._`,
       `\`${prefix}help\` — Show this message`,
     ].join("\n"))
     .setColor(0x3366cc)

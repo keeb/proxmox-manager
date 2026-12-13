@@ -8,6 +8,10 @@
  * locally; it never logs in with a password and changes nothing on the host.
  */
 import { z } from "npm:zod@4";
+import type { MethodContext, MethodResult } from "./lib/context.ts";
+import { SSH_OPTS } from "./lib/ssh.ts";
+// swamp has no import specifier for another extension's modules, so reuse the
+// pulled package's probe by path (installed from the lockfile; manifest dependency).
 import {
   DEFAULT_TIMEOUT_MS,
   runArgv,
@@ -17,7 +21,13 @@ import {
 const TargetSchema = z.object({
   name: z.string().describe("Label for the result (e.g. fleet VM name)"),
   host: z.string().describe("SSH hostname or IP"),
-  user: z.string().default("root").describe("SSH user (root to enumerate '*' accounts)"),
+  user: z.string().default("root").describe(
+    "SSH user (root to enumerate '*' accounts)",
+  ),
+});
+
+const ScanHostsArgs = z.object({
+  targets: z.array(TargetSchema).min(1).describe("Hosts to scan"),
 });
 
 function safeInstance(label: string): string {
@@ -31,16 +41,18 @@ export const extension = {
       scanHosts: {
         description:
           "Scan remote hosts over SSH for the *sshole OpenSSH musl password bypass (read-only probe, one status per host)",
-        arguments: z.object({
-          targets: z.array(TargetSchema).min(1).describe("Hosts to scan"),
-        }),
-        // deno-lint-ignore no-explicit-any
-        execute: async (args: any, context: any) => {
+        arguments: ScanHostsArgs,
+        execute: async (
+          args: z.infer<typeof ScanHostsArgs>,
+          ctx: MethodContext<unknown>,
+        ): Promise<MethodResult> => {
           const handles = [];
           const failures: string[] = [];
           for (const t of args.targets) {
-            const user = t.user ?? "root";
-            if (!/^[A-Za-z0-9._-]+$/.test(user) || !/^[A-Za-z0-9.:_-]+$/.test(t.host)) {
+            if (
+              !/^[A-Za-z0-9._-]+$/.test(t.user) ||
+              !/^[A-Za-z0-9.:_-]+$/.test(t.host)
+            ) {
               failures.push(`${t.name}: refusing unsafe host/user`);
               continue;
             }
@@ -48,27 +60,42 @@ export const extension = {
               runArgv(
                 [
                   "ssh",
-                  "-o", "BatchMode=yes",
-                  "-o", "StrictHostKeyChecking=no",
-                  "-o", "UserKnownHostsFile=/dev/null",
-                  "-o", "ConnectTimeout=10",
-                  `${user}@${t.host}`,
-                  "sh", "-s",
+                  "-o",
+                  "BatchMode=yes",
+                  ...SSH_OPTS,
+                  `${t.user}@${t.host}`,
+                  "sh",
+                  "-s",
                 ],
                 timeoutMs,
                 script,
               );
             try {
               const status = await scanTarget(runner, `${t.name} (${t.host})`);
-              context.logger.info(
-                `${t.name} (${t.host}): ${status.verdict} [${status.riskLevel}] — ${status.summary}`,
+              ctx.logger.info(
+                "{name} ({host}): {verdict} [{risk}] — {summary}",
+                {
+                  name: t.name,
+                  host: t.host,
+                  verdict: status.verdict,
+                  risk: status.riskLevel,
+                  summary: status.summary,
+                },
               );
               handles.push(
-                await context.writeResource("status", safeInstance(t.name), status),
+                await ctx.writeResource(
+                  "status",
+                  safeInstance(t.name),
+                  status as unknown as Record<string, unknown>,
+                ),
               );
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
-              context.logger.info(`${t.name} (${t.host}): scan FAILED — ${msg}`);
+              ctx.logger.warning("{name} ({host}): scan FAILED — {msg}", {
+                name: t.name,
+                host: t.host,
+                msg,
+              });
               failures.push(`${t.name}: ${msg}`);
             }
           }
@@ -76,7 +103,9 @@ export const extension = {
             throw new Error(`All scans failed:\n${failures.join("\n")}`);
           }
           if (failures.length) {
-            context.logger.info(`Failed targets:\n${failures.join("\n")}`);
+            ctx.logger.warning("Failed targets:\n{failures}", {
+              failures: failures.join("\n"),
+            });
           }
           return { dataHandles: handles };
         },

@@ -1,14 +1,18 @@
 id: 7469bfde-1b52-4b7f-a3a5-1aa8200077f0
 name: minecraft-install
-description: Install and start a Minecraft server from a server pack zip on any VM
+description: >-
+  Install a Minecraft server from a CurseForge-style server pack zip onto a
+  fleet VM: deps, upload, extract, JVM/EULA config, then game-metrics
+  monitoring. FTB packs ship no server zip: use minecraft-install-ftb. Next,
+  add a per-server @keeb/minecraft/server behavior and run start-minecraft.
 inputs:
   properties:
     vmName:
       type: string
-      description: Name of the VM to install on
+      description: Fleet VM to install on
     serverPackPath:
       type: string
-      description: Local path to the server pack zip file
+      description: Local path to the server pack zip
     serverDir:
       type: string
       default: ~/game
@@ -20,117 +24,70 @@ inputs:
   required: [vmName, serverPackPath]
 jobs:
   - name: main
-    description: Install deps, upload pack, extract, configure, start server
     steps:
-      - name: auth
-        description: Authenticate with Proxmox
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
-        dependsOn: []
-        weight: 0
       - name: lookup-vm
-        description: Lookup target VM to populate fleet resource
         task:
           type: model_method
           modelIdOrName: fleet
           methodName: lookup
           inputs:
-            vmName: '${{ inputs.vmName }}'
-        dependsOn:
-          - step: auth
-            condition:
-              type: succeeded
-        weight: 0
+            vmName: ${{ inputs.vmName }}
+        dependsOn: []
       - name: install-deps
-        description: Install JDK, tmux, bash, curl, unzip on the VM
         task:
           type: model_method
           modelIdOrName: minecraftInstaller
           methodName: installDeps
           inputs:
-            vmName: '${{ inputs.vmName }}'
+            vmName: ${{ inputs.vmName }}
         dependsOn:
           - step: lookup-vm
-            condition:
-              type: succeeded
-        weight: 0
+            condition: { type: succeeded }
       - name: upload-pack
-        description: Upload server pack zip to the VM
         task:
           type: model_method
           modelIdOrName: minecraftInstaller
           methodName: upload
           inputs:
-            vmName: '${{ inputs.vmName }}'
-            serverPackPath: '${{ inputs.serverPackPath }}'
+            vmName: ${{ inputs.vmName }}
+            serverPackPath: ${{ inputs.serverPackPath }}
         dependsOn:
           - step: lookup-vm
-            condition:
-              type: succeeded
-        weight: 0
+            condition: { type: succeeded }
       - name: extract-pack
-        description: Extract server pack and discover modloader config
+        description: Extract the pack and discover the modloader start script
         task:
           type: model_method
           modelIdOrName: minecraftInstaller
           methodName: extract
           inputs:
-            vmName: '${{ inputs.vmName }}'
-            serverDir: '${{ inputs.serverDir }}'
+            vmName: ${{ inputs.vmName }}
+            serverDir: ${{ inputs.serverDir }}
         dependsOn:
           - step: install-deps
-            condition:
-              type: succeeded
+            condition: { type: succeeded }
           - step: upload-pack
-            condition:
-              type: succeeded
-        weight: 0
+            condition: { type: succeeded }
       - name: configure-server
-        description: Configure JVM memory, EULA, and server variables
         task:
           type: model_method
           modelIdOrName: minecraftInstaller
           methodName: configure
           inputs:
-            vmName: '${{ inputs.vmName }}'
-            jvmMemory: '${{ inputs.jvmMemory }}'
+            vmName: ${{ inputs.vmName }}
+            serverDir: ${{ inputs.serverDir }}
+            jvmMemory: ${{ inputs.jvmMemory }}
         dependsOn:
           - step: extract-pack
-            condition:
-              type: succeeded
-        weight: 0
-      - name: start-server
-        description: Start the Minecraft server in a tmux session
+            condition: { type: succeeded }
+      - name: monitoring
         task:
-          type: model_method
-          modelIdOrName: minecraftGame
-          methodName: startMinecraftServer
+          type: workflow
+          workflowIdOrName: setup-monitoring
           inputs:
-            vmName: '${{ inputs.vmName }}'
-            tmuxSession: '${{ inputs.vmName }}'
-            serverDir: '${{ steps["extract-pack"].outputs.serverDir }}'
-            startScript: '${{ steps["extract-pack"].outputs.startScript }}'
-            logPath: '${{ steps["extract-pack"].outputs.logPath }}'
+            vmName: ${{ inputs.vmName }}
+            gameMetrics: true
         dependsOn:
           - step: configure-server
-            condition:
-              type: succeeded
-        weight: 0
-      - name: enable-monitoring
-        description: Enable node-exporter textfile collector for metrics
-        task:
-          type: model_method
-          modelIdOrName: monitoringAgent
-          methodName: enableTextfileCollector
-          inputs:
-            vmName: '${{ inputs.vmName }}'
-        dependsOn:
-          - step: start-server
-            condition:
-              type: succeeded
-        weight: 0
-    dependsOn: []
-    weight: 0
+            condition: { type: succeeded }
 version: 1

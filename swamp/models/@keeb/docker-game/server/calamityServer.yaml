@@ -1,0 +1,19 @@
+type: '@keeb/docker-game/server'
+typeVersion: 2026.12.12.1
+id: 6f3c2a1e-8b4d-4e7a-9c15-2d8e0f4b7a63
+name: calamityServer
+version: 1
+tags:
+  role: game
+# tModLoader (Calamity) in docker compose on the calamity VM. game=terraria keeps
+# the Prometheus `game` label, so dashboard series continue from the old type.
+globalArguments:
+  serverName: calamity
+  sshHost: '${{ data.latest("fleet", "calamity").attributes.?ip.orValue(null) }}'
+  sshUser: root
+  containerName: tmodloader
+  composeDir: ~/game
+  game: terraria
+  query:
+    kind: terraria-console
+methods: {}

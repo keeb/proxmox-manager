@@ -1,9 +1,7 @@
 id: e85aaef3-20fd-4cf9-b255-e9cf895d4066
 name: start-minecraft
 description: >-
-  Start a Minecraft server: boot its VM (waits for an IP), start the server in
-  tmux via its per-server behavior, annotate Grafana. Driven by the bot's
-  `!start <vm>` with server = the discovered behavior.
+  Start a Minecraft server: boot its VM (waits for an IP), start the server in tmux via its per-server behavior, annotate Grafana. Driven by the bot's `!start <vm>` with server = the discovered behavior.
 inputs:
   properties:
     server:
@@ -16,15 +14,33 @@ inputs:
       type: boolean
       default: true
       description: Write the Grafana annotation (reboot-minecraft turns this off and writes its own)
-  required: [server, vmName]
+    force:
+      type: boolean
+      default: false
+      description: Boot even if fleetPolicy.admit says the VM doesn't fit in free RAM (bot `!start <vm> force`)
+  required: [ server, vmName ]
 jobs:
   - name: main
     steps:
-      - name: auth
+      - name: node-status
+        description: Fresh free-RAM reading for admission
         task:
           type: model_method
           modelIdOrName: keebDev02
-          methodName: auth
+          methodName: status
+        dependsOn: []
+      - name: admit
+        description: Refuse to boot a VM that doesn't fit; names idle VMs that could be stopped
+        task:
+          type: model_method
+          modelIdOrName: fleetPolicy
+          methodName: admit
+          inputs:
+            vmName: '${{ inputs.vmName }}'
+            force: ${{ inputs.force }}
+        dependsOn:
+          - step: node-status
+            condition: { type: succeeded }
       - name: ensure-vm-running
         task:
           type: model_method
@@ -33,7 +49,7 @@ jobs:
           inputs:
             vmName: '${{ inputs.vmName }}'
         dependsOn:
-          - step: auth
+          - step: admit
             condition: { type: succeeded }
       - name: start-minecraft
         task:

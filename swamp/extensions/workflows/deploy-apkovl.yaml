@@ -5,14 +5,6 @@ jobs:
   - name: main
     description: Auth, ensure gold-image VM is running via fleet, then package and deploy overlay
     steps:
-      - name: auth
-        description: Authenticate with Proxmox via keebDev02
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
-        dependsOn: []
-        weight: 0
       - name: ensure-running
         description: Start gold-image VM if not already running
         task:
@@ -21,10 +13,7 @@ jobs:
           methodName: start
           inputs:
             vmName: gold-image
-        dependsOn:
-          - step: auth
-            condition:
-              type: succeeded
+        dependsOn: []
         weight: 0
       - name: deploy
         description: Package and deploy Alpine overlay

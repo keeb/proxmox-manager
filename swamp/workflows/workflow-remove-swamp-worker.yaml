@@ -22,14 +22,6 @@ jobs:
           type: assert
           expr: data.latest("swamp-workers", inputs.vmName).attributes.vmName == inputs.vmName
           message: not a swamp-workers VM — refusing to drain/stop/delete it
-      - name: auth
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
-        dependsOn:
-          - step: is-worker
-            condition: { type: succeeded }
       - name: drain
         task:
           type: model_method
@@ -38,7 +30,7 @@ jobs:
           inputs:
             vmName: ${{ inputs.vmName }}
         dependsOn:
-          - step: auth
+          - step: is-worker
             condition: { type: succeeded }
       - name: park
         task:

@@ -1,28 +1,19 @@
 id: 4f1a7c92-5e3b-4d08-b6a1-2c9e8f7d3b54
 name: worker-smoke
 description: >-
-  End-to-end check of the elastic pool: Proxmox auth + fleet.sync dispatched
-  to any homelab worker (vault reads and data writes proxy back through
-  swampctl), then an assert that the sync saw VMs. Run with --server.
+  End-to-end check of the elastic pool: Proxmox auth + fleet.sync dispatched to any homelab worker (vault reads and data writes proxy back through swampctl), then an assert that the sync saw VMs. Run with --server.
 labels:
   pool: homelab
 queueTimeout: 300
 jobs:
   - name: smoke
     steps:
-      - name: auth
-        task:
-          type: model_method
-          modelIdOrName: keebDev02
-          methodName: auth
       - name: sync
         task:
           type: model_method
           modelIdOrName: fleet
           methodName: sync
-        dependsOn:
-          - step: auth
-            condition: { type: succeeded }
+        dependsOn: []
       - name: saw-vms
         task:
           type: assert
@@ -31,3 +22,23 @@ jobs:
         dependsOn:
           - step: sync
             condition: { type: succeeded }
+  - name: every-worker
+    description: >-
+      One lane per connected pool worker: it runs swamp, has disk and memory,
+      and reaches a fleet VM (gold-image) over SSH with the pool key.
+    fanOut:
+      offline: skip
+    steps:
+      - name: selftest
+        task:
+          type: behavior
+          behaviorType: "@keeb/swamp/worker-host"
+          behaviorName: worker-host
+          methodName: selfTest
+          inputs:
+            reachHosts:
+              - ${{ data.latest("fleet", "gold-image").?attributes.?ip.orValue(null) }}
+        dependsOn: []
+    dependsOn:
+      - job: smoke
+        condition: { type: succeeded }
