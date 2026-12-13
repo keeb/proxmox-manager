@@ -1,0 +1,71 @@
+id: 0f6c2d84-3a17-4e95-b8c1-5d9e7a2f4b63
+name: start-docker-game
+description: >-
+  Start a Docker game server (@keeb/docker-game/server, e.g. palworldServer):
+  fresh node status → fleetPolicy.admit (RAM) → boot its VM (waits for an IP)
+  → start the container → annotate Grafana. Bot: `!start <vm> [force]`.
+inputs:
+  properties:
+    server:
+      type: string
+      description: Per-server @keeb/docker-game/server behavior (e.g. palworldServer)
+    vmName:
+      type: string
+    force:
+      type: boolean
+      default: false
+      description: Boot even if fleetPolicy.admit says it doesn't fit in free RAM
+    annotate:
+      type: boolean
+      default: true
+  required: [server, vmName]
+jobs:
+  - name: main
+    steps:
+      - name: node-status
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: status
+      - name: admit
+        task:
+          type: model_method
+          modelIdOrName: fleetPolicy
+          methodName: admit
+          inputs:
+            vmName: ${{ inputs.vmName }}
+            force: ${{ inputs.force }}
+        dependsOn:
+          - step: node-status
+            condition: { type: succeeded }
+      - name: ensure-vm-running
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: start
+          inputs:
+            vmName: ${{ inputs.vmName }}
+        dependsOn:
+          - step: admit
+            condition: { type: succeeded }
+      - name: start-container
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.server }}
+          methodName: start
+        dependsOn:
+          - step: ensure-vm-running
+            condition: { type: succeeded }
+      - name: annotate
+        guard: ${{ !inputs.annotate }}
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: grafanaHub
+          methodName: createAnnotation
+          inputs:
+            tags: '["game", "start", "${{ inputs.vmName }}"]'
+            text: '${{ inputs.vmName }} started'
+        dependsOn:
+          - step: start-container
+            condition: { type: succeeded }

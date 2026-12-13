@@ -1,0 +1,11 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.12.12.1
+id: dc2612f7-8ff8-4b1b-9b8a-958d640c3f14
+name: calamitySsh
+version: 1
+tags: {}
+# Ad-hoc diagnostics only (CLAUDE.md rule 1).
+globalArguments:
+  host: '${{ data.latest("fleet", "calamity").attributes.?ip.orValue(null) }}'
+  user: root
+methods: {}

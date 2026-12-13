@@ -1,0 +1,23 @@
+type: '@keeb/proxmox-manager/world-backup'
+typeVersion: 2026.12.12.1
+id: e4b7c2a9-6d31-4f85-9a0e-3c8d1b5f7a24
+name: worldBackups
+version: 1
+tags:
+  role: backup
+# Worlds go to 10.0.0.59:/mnt/main/pxe-data/_backups/<vm>/ at every stop
+# (stop-minecraft, stop-docker-game; the idle reaper uses both).
+# calamity: tModLoader worlds live in the compose bind mount ./data:/data.
+globalArguments:
+  nfsServer: 10.0.0.59
+  nfsExport: /mnt/main/pxe-data
+  sshUser: root
+  keep: 7
+  worlds:
+    evolution: { dir: ~/game, minecraftWorld: true }
+    infinity: { dir: ~/game, minecraftWorld: true }
+    allthemons: { dir: ~/mons, minecraftWorld: true }
+    palworld: { dir: /root/palworld, paths: [Pal/Saved] }
+    calamity: { dir: ~/game/data/tModLoader, paths: [Worlds] }
+    factorio: { dir: /root/game/game, paths: [saves] }
+methods: {}

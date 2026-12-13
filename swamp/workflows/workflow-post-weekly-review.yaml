@@ -1,0 +1,37 @@
+id: c2f8a4d6-1e57-4b93-8d0c-9a6e3f2b5d71
+name: post-weekly-review
+description: >-
+  Sundays 17:10 UTC: post the latest weekly-review reports (player digest +
+  fleet hygiene) to #clankers as the bot, each as an attached markdown file.
+trigger:
+  schedule: "10 17 * * 0"
+garbageCollection: 90d
+jobs:
+  - name: post
+    steps:
+      - name: digest
+        guard: >-
+          ${{ !(type(data.latest("weekly-review", "report-keeb-player-digest").?content.orValue(null)) == string) }}
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: clankers
+          methodName: post
+          inputs:
+            channel: clankers
+            content: "**Weekly Player Digest**"
+            attachmentName: player-digest.md
+            attachmentContent: ${{ data.latest("weekly-review", "report-keeb-player-digest").content }}
+      - name: hygiene
+        guard: >-
+          ${{ !(type(data.latest("weekly-review", "report-keeb-fleet-hygiene").?content.orValue(null)) == string) }}
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: clankers
+          methodName: post
+          inputs:
+            channel: clankers
+            content: "**Weekly Fleet Hygiene**: nothing is deleted automatically"
+            attachmentName: fleet-hygiene.md
+            attachmentContent: ${{ data.latest("weekly-review", "report-keeb-fleet-hygiene").content }}

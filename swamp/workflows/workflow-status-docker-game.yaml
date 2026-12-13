@@ -1,0 +1,20 @@
+id: 4d7b9c21-5e83-4a6f-b0d2-8c1e6f3a9b74
+name: status-docker-game
+description: >-
+  Status of a Docker game server: container running + who's online (writes the
+  behavior's `server` record, which `!status <vm>` shows).
+inputs:
+  properties:
+    server:
+      type: string
+    vmName:
+      type: string
+  required: [server, vmName]
+jobs:
+  - name: main
+    steps:
+      - name: status
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.server }}
+          methodName: status

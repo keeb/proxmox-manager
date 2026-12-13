@@ -1,0 +1,86 @@
+id: 8c41e7a9-2f63-4d05-b9e8-1a7d3c6f0b24
+name: spawn-sandbox
+description: >-
+  A throwaway Alpine VM with an expiry: assert the sbx- prefix → fresh node
+  status → fleetPolicy.admit (RAM) → create-alpine-vm → fleetPolicy.lease
+  (binds the vmid). reap-sandboxes deletes it when the lease runs out; extend
+  with `fleetPolicy lease --input mode=extend`, end early with hours=0.
+  Bot: `!spawn <name> [hours]`.
+tags:
+  role: elasticity
+inputs:
+  properties:
+    vmName:
+      type: string
+      description: must start with sbx-
+    hours:
+      type: number
+      default: 4
+    owner:
+      type: string
+      default: cli
+    purpose:
+      type: string
+      default: ""
+    memory:
+      type: number
+      default: 4096
+    cores:
+      type: number
+      default: 2
+    diskSize:
+      type: number
+      default: 20
+  required: [vmName]
+jobs:
+  - name: spawn
+    steps:
+      - name: is-sandbox-name
+        task:
+          type: assert
+          expr: inputs.vmName.startsWith("sbx-") && inputs.hours > 0 && inputs.hours <= 72
+          message: sandbox names start with sbx- and leases are 1–72h
+      - name: node-status
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: status
+        dependsOn:
+          - step: is-sandbox-name
+            condition: { type: succeeded }
+      - name: admit
+        task:
+          type: model_method
+          modelIdOrName: fleetPolicy
+          methodName: admit
+          inputs:
+            vmName: ${{ inputs.vmName }}
+            memoryMiB: ${{ inputs.memory }}
+        dependsOn:
+          - step: node-status
+            condition: { type: succeeded }
+      - name: create
+        task:
+          type: workflow
+          workflowIdOrName: create-alpine-vm
+          inputs:
+            vmName: ${{ inputs.vmName }}
+            memory: ${{ inputs.memory }}
+            cores: ${{ inputs.cores }}
+            diskSize: ${{ inputs.diskSize }}
+        dependsOn:
+          - step: admit
+            condition: { type: succeeded }
+      - name: lease
+        task:
+          type: model_method
+          modelIdOrName: fleetPolicy
+          methodName: lease
+          inputs:
+            vmName: ${{ inputs.vmName }}
+            hours: ${{ inputs.hours }}
+            owner: ${{ inputs.owner }}
+            purpose: ${{ inputs.purpose }}
+        dependsOn:
+          - step: create
+            condition: { type: succeeded }

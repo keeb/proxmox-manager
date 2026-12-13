@@ -1,0 +1,80 @@
+id: 6a9e1f37-8b42-4c06-9d75-e3c8b0a2f519
+name: stop-docker-game
+description: >-
+  Stop a Docker game server: announce in game + wait 30s, save + stop the
+  container, power the VM off, annotate Grafana. Used by `!stop <vm>` and the
+  idle reaper (reap-idle).
+inputs:
+  properties:
+    server:
+      type: string
+      description: Per-server @keeb/docker-game/server behavior (e.g. palworldServer)
+    vmName:
+      type: string
+    annotate:
+      type: boolean
+      default: true
+  required: [server, vmName]
+jobs:
+  - name: main
+    steps:
+      - name: lookup
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: lookup
+          inputs:
+            vmName: ${{ inputs.vmName }}
+      - name: warn-players
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.server }}
+          methodName: warnShutdown
+        dependsOn:
+          - step: lookup
+            condition: { type: succeeded }
+      - name: stop-container
+        task:
+          type: model_method
+          modelIdOrName: ${{ inputs.server }}
+          methodName: stop
+        dependsOn:
+          - step: warn-players
+            condition: { type: completed }
+      - name: backup-world
+        description: World → TrueNAS (_backups/<vm>, newest 7) while the container is stopped; never blocks the stop
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: worldBackups
+          methodName: backup
+          inputs:
+            vmName: ${{ inputs.vmName }}
+            host: ${{ data.latest("fleet", inputs.vmName).attributes.?ip.orValue(null) }}
+        dependsOn:
+          - step: stop-container
+            condition: { type: succeeded }
+      - name: stop-vm
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: stop
+          inputs:
+            vmName: ${{ inputs.vmName }}
+        dependsOn:
+          - step: backup-world
+            condition: { type: completed }
+      - name: annotate
+        guard: ${{ !inputs.annotate }}
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: grafanaHub
+          methodName: createAnnotation
+          inputs:
+            tags: '["game", "stop", "${{ inputs.vmName }}"]'
+            text: '${{ inputs.vmName }} stopped'
+        dependsOn:
+          - step: stop-vm
+            condition: { type: succeeded }

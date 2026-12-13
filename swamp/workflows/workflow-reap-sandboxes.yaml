@@ -1,0 +1,54 @@
+id: 5e2a9b7d-4c18-4f36-a0d9-7b3e8c1f6a52
+name: reap-sandboxes
+description: >-
+  Hourly: fleetPolicy.leasePlan lists sbx- VMs whose lease has expired and
+  whose fleet vmid still equals the leased vmid; each is deleted with
+  delete-vm (which re-syncs the fleet). Every iteration re-checks the vmid
+  right before deleting. Leases of VMs that vanished are marked gone.
+  Posts deletions to #clankers.
+tags:
+  role: elasticity
+trigger:
+  schedule: "17 * * * *"
+garbageCollection: 7d
+jobs:
+  - name: plan
+    steps:
+      - name: lease-plan
+        task:
+          type: model_method
+          modelIdOrName: fleetPolicy
+          methodName: leasePlan
+  - name: reap
+    dependsOn:
+      - job: plan
+        condition: { type: succeeded }
+    steps:
+      - name: delete-${{ self.sbx.vmName }}
+        forEach:
+          item: sbx
+          in: ${{ data.latest("fleetPolicy", "sandboxes").attributes.expired }}
+        # vmid re-check at execution time: never trust the name
+        guard: >-
+          ${{ !self.sbx.vmName.startsWith("sbx-") || data.latest("fleet", self.sbx.vmName).?attributes.?vmid.orValue(-1) != self.sbx.vmid }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: delete-vm
+          inputs:
+            vmName: ${{ self.sbx.vmName }}
+  - name: notify
+    dependsOn:
+      - job: reap
+        condition: { type: completed }
+    steps:
+      - name: post
+        guard: ${{ data.latest("fleetPolicy", "sandboxes").attributes.count == 0 }}
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: clankers
+          methodName: post
+          inputs:
+            channel: clankers
+            content: ${{ data.latest("fleetPolicy", "sandboxes").attributes.message }}

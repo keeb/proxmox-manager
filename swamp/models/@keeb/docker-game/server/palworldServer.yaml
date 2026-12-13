@@ -1,0 +1,19 @@
+type: '@keeb/docker-game/server'
+typeVersion: 2026.12.12.1
+id: 9518caa8-e7f5-4f24-b46d-69a278e39459
+name: palworldServer
+version: 1
+tags:
+  role: game
+globalArguments:
+  serverName: palworld
+  sshHost: '${{ data.latest("fleet", "palworld").attributes.?ip.orValue(null) }}'
+  sshUser: root
+  containerName: palworld-server
+  game: palworld
+  query:
+    kind: palworld-rest
+    port: 8212
+    user: admin
+    password: '${{ vault.get("proxmox-vault", "palworldAdminPassword") }}'
+methods: {}

@@ -1,0 +1,43 @@
+id: a7d3e5f1-6b29-4c84-9e0a-2d5f8b1c7e96
+name: weekly-review
+description: >-
+  Sundays 17:00 UTC: fleetPolicy.hygiene (unnamed / unmanaged / long-stopped
+  VMs, orphaned sandboxes) and fleetPolicy.digest (7 days of player sessions,
+  server up vs. active time), rendered as @keeb/fleet-hygiene and
+  @keeb/player-digest. post-weekly-review posts both 10 minutes later.
+tags:
+  role: reports
+trigger:
+  schedule: "0 17 * * 0"
+inputs:
+  properties:
+    days:
+      type: number
+      default: 7
+    staleDays:
+      type: number
+      default: 30
+garbageCollection: 90d
+reports:
+  require:
+    - "@keeb/fleet-hygiene"
+    - "@keeb/player-digest"
+jobs:
+  - name: review
+    steps:
+      - name: hygiene
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: fleetPolicy
+          methodName: hygiene
+          inputs:
+            staleDays: ${{ inputs.staleDays }}
+      - name: digest
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: fleetPolicy
+          methodName: digest
+          inputs:
+            days: ${{ inputs.days }}

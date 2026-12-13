@@ -1,0 +1,11 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.12.12.1
+id: 120f4ce6-9bc1-40e0-9c58-942e86b8aa90
+name: factorioSsh
+version: 1
+tags: {}
+# Ad-hoc diagnostics only (CLAUDE.md rule 1).
+globalArguments:
+  host: '${{ data.latest("fleet", "factorio").attributes.?ip.orValue(null) }}'
+  user: root
+methods: {}

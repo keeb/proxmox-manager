@@ -1,0 +1,112 @@
+id: 3b8f1c52-9d4e-4a7b-8e21-6f0c5a9d7e13
+name: reap-idle
+description: >-
+  Idle reaper, 3 minutes after every collect-game-metrics tick. fleetPolicy.observe
+  folds the tick's fleet + game metrics into the ledger (idle/down streaks,
+  player sessions, daily usage); idlePlan decides what to stop: a game server
+  with 0 players for idleMinutes (graceful stop-minecraft / stop-<terraria>), or
+  a game VM that is up with no server running for downMinutes (fleet.stop).
+  `!hold <vm> [hours]` exempts a VM. Posts what it stopped to #clankers.
+  dryRun=true plans and records only. Which servers it watches is derived:
+  every game behavior with a metrics record from the last 20 minutes
+  (collect-game-metrics' `servers` input is the one hand-kept registry).
+tags:
+  role: elasticity
+trigger:
+  schedule: "3,13,23,33,43,53 * * * *"
+inputs:
+  properties:
+    idleMinutes:
+      type: number
+      default: 30
+    downMinutes:
+      type: number
+      default: 30
+    dryRun:
+      type: boolean
+      default: false
+garbageCollection: 7d
+jobs:
+  - name: plan
+    steps:
+      - name: observe
+        task:
+          type: model_method
+          modelIdOrName: fleetPolicy
+          methodName: observe
+      - name: idle-plan
+        task:
+          type: model_method
+          modelIdOrName: fleetPolicy
+          methodName: idlePlan
+          inputs:
+            idleMinutes: ${{ inputs.idleMinutes }}
+            downMinutes: ${{ inputs.downMinutes }}
+        dependsOn:
+          - step: observe
+            condition: { type: succeeded }
+  - name: act
+    dependsOn:
+      - job: plan
+        condition: { type: succeeded }
+    steps:
+      - name: stop-${{ self.mc.vmName }}
+        forEach:
+          item: mc
+          in: ${{ data.latest("fleetPolicy", "idle").attributes.minecraft }}
+        guard: ${{ inputs.dryRun }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: stop-minecraft
+          inputs:
+            server: ${{ self.mc.server }}
+            vmName: ${{ self.mc.vmName }}
+      - name: stop-${{ self.tr.vmName }}
+        forEach:
+          item: tr
+          in: ${{ data.latest("fleetPolicy", "idle").attributes.terraria }}
+        guard: ${{ inputs.dryRun }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: ${{ self.tr.workflow }}
+      - name: stop-${{ self.dg.vmName }}
+        forEach:
+          item: dg
+          in: ${{ data.latest("fleetPolicy", "idle").attributes.docker }}
+        guard: ${{ inputs.dryRun }}
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: stop-docker-game
+          inputs:
+            server: ${{ self.dg.server }}
+            vmName: ${{ self.dg.vmName }}
+      - name: power-off-${{ self.vm.vmName }}
+        forEach:
+          item: vm
+          in: ${{ data.latest("fleetPolicy", "idle").attributes.vms }}
+        guard: ${{ inputs.dryRun }}
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: fleet
+          methodName: stop
+          inputs:
+            vmName: ${{ self.vm.vmName }}
+  - name: notify
+    dependsOn:
+      - job: act
+        condition: { type: completed }
+    steps:
+      - name: post
+        guard: ${{ inputs.dryRun || data.latest("fleetPolicy", "idle").attributes.count == 0 }}
+        allowFailure: true
+        task:
+          type: model_method
+          modelIdOrName: clankers
+          methodName: post
+          inputs:
+            channel: clankers
+            content: ${{ data.latest("fleetPolicy", "idle").attributes.message }}

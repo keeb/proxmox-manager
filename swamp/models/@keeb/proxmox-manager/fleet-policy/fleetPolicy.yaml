@@ -1,0 +1,9 @@
+type: '@keeb/proxmox-manager/fleet-policy'
+typeVersion: 2026.12.12.1
+id: 74ffade8-9618-46e3-9166-9b79f1a5bfa4
+name: fleetPolicy
+version: 1
+tags:
+  role: policy
+globalArguments: {}
+methods: {}

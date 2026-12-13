@@ -1,0 +1,11 @@
+type: '@keeb/ssh/host'
+typeVersion: 2026.12.12.1
+id: 0b08ca18-66d9-43f0-b769-419664dc2e93
+name: satisfactorySsh
+version: 1
+tags: {}
+# Ad-hoc diagnostics only (CLAUDE.md rule 1).
+globalArguments:
+  host: '${{ data.latest("fleet", "satisfactory").attributes.?ip.orValue(null) }}'
+  user: root
+methods: {}
