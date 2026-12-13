@@ -1,0 +1,48 @@
+id: 66d43d68-a8da-48cc-91be-c1a9b592bdb7
+name: authorize-pool-key
+description: >-
+  Give the worker pool SSH reach: ensure the pool's shared key exists
+  (swamp-workers.poolIdentity — minted once, private half vaulted), then
+  append its public key to root's authorized_keys on fleet VMs, pushed from
+  the controller with its own key. Default: every running fleet VM except the
+  control plane (workers never get root on swampctl). Re-run after starting
+  a stopped VM; run deploy-apkovl afterwards so new PXE VMs inherit it
+  (gold-image is a running fleet VM, so it is covered here).
+inputs:
+  properties:
+    vms:
+      type: array
+      items: { type: string }
+      default: []
+      description: Fleet VM names; empty = every running fleet VM minus `exclude`
+    exclude:
+      type: array
+      items: { type: string }
+      default: ["swampctl"]
+jobs:
+  - name: authorize
+    steps:
+      - name: identity
+        task:
+          type: model_method
+          modelIdOrName: swamp-workers
+          methodName: poolIdentity
+          inputs:
+            vmName: "" # pool-level: no VM
+        dependsOn: []
+      - name: authorize
+        task:
+          type: model_method
+          modelIdOrName: swamp-controller
+          methodName: authorizeKey
+          inputs:
+            publicKey: ${{ data.latest("swamp-workers", "pool-key").attributes.publicKey }}
+            hosts: >-
+              ${{ size(inputs.vms) > 0
+                ? inputs.vms.map(v, data.latest("fleet", v).?attributes.?ip.orValue(""))
+                : data.query('modelName == "fleet" && specName == "vm" && attributes.status == "running"')
+                    .filter(r, !(r.name in inputs.exclude))
+                    .map(r, r.attributes.?ip.orValue("")) }}
+        dependsOn:
+          - step: identity
+            condition: { type: succeeded }

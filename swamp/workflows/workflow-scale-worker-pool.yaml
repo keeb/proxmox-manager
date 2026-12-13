@@ -1,0 +1,51 @@
+id: 5aa73b77-6ecf-4d7b-ad8d-1fecacf68222
+name: scale-worker-pool
+description: >-
+  The pool's reconcile loop (D5). Every 5 minutes: read live workers
+  (workers.connected()), pool members (swamp-workers) and the fleet; start a
+  parked member when every slot is busy or the floor isn't met (each start
+  admitted by fleetPolicy.admit, the same RAM rule game starts obey); drain +
+  park members idle longer than idleMinutes above the floor. Burst workflows
+  nest it with `want: N` to bring capacity up before placing work. Decision
+  and per-member state: data worker-pool/homelab (spec state).
+tags:
+  role: worker-pool
+trigger:
+  schedule: "*/5 * * * *"
+inputs:
+  properties:
+    min:
+      type: number
+      default: 1
+      description: Members always running (worker-01 — scheduled work lands there)
+    max:
+      type: number
+      default: 3
+    want:
+      type: number
+      default: 0
+      description: Explicit demand — at least this many members running
+    idleMinutes:
+      type: number
+      default: 20
+    dryRun:
+      type: boolean
+      default: false
+# 288 runs/day — two days of run records is plenty; decisions live in data.
+garbageCollection: 2d
+jobs:
+  - name: reconcile
+    steps:
+      - name: reconcile
+        task:
+          type: model_method
+          modelIdOrName: worker-pool
+          methodName: reconcile
+          inputs:
+            connected: ${{ workers.connected() }}
+            min: ${{ inputs.min }}
+            max: ${{ inputs.max }}
+            want: ${{ inputs.want }}
+            idleMinutes: ${{ inputs.idleMinutes }}
+            dryRun: ${{ inputs.dryRun }}
+        dependsOn: []

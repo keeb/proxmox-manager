@@ -1,0 +1,40 @@
+id: 52310d66-6b9a-4ac2-96fc-da8339067b19
+name: upgrade-swamp-workers
+description: >-
+  Bring every running pool worker to the controller's swamp binary, token set
+  and pool key: re-runs swamp-workers.enroll (sha-compared binary push, CA,
+  tokens, pool key, OpenRC restart) one worker at a time, from the controller.
+  Run it after bootstrap-swamp-controller ships a new binary — workers must
+  speak serve's protocol version. Parked members are skipped; they pick it up
+  the next time this runs while they're up. Restarting a worker drops its
+  in-flight dispatches, so run it when `swamp worker list` shows the pool idle.
+jobs:
+  - name: identity
+    steps:
+      - name: identity
+        task:
+          type: model_method
+          modelIdOrName: swamp-workers
+          methodName: poolIdentity
+          inputs:
+            vmName: "" # pool-level: no VM
+        dependsOn: []
+  - name: upgrade
+    dependsOn:
+      - job: identity
+        condition: { type: succeeded }
+    steps:
+      - name: enroll-${{ self.member.name }}
+        forEach:
+          item: member
+          in: ${{ data.query('modelName == "swamp-workers" && specName == "worker"') }}
+        concurrency: 1
+        guard: >-
+          ${{ data.latest("fleet", self.member.name).?attributes.?status.orValue("") != "running" }}
+        task:
+          type: model_method
+          modelIdOrName: swamp-workers
+          methodName: enroll
+          inputs:
+            vmName: ${{ self.member.name }}
+        dependsOn: []

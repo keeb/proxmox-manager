@@ -1,0 +1,12 @@
+type: '@keeb/fleet/health'
+typeVersion: 2026.12.12.1
+id: dee1260e-c71f-49b0-824f-ec0d7cd23359
+name: fleetHealth
+version: 1
+tags:
+  role: health
+# In-guest probe of every running fleet VM (fleet-health workflow, hourly on
+# the worker pool, SSHing with the pool key).
+globalArguments:
+  fleetModel: fleet
+methods: {}

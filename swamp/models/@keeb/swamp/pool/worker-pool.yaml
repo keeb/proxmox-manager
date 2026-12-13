@@ -1,0 +1,16 @@
+type: '@keeb/swamp/pool'
+typeVersion: 2026.12.12.1
+id: ccbf7885-8f4c-46e2-aaf7-8a8329c4b743
+name: worker-pool
+version: 1
+tags:
+  role: worker-pool
+# The homelab pool's reconcile loop (scale-worker-pool, every 5 min).
+# Members = swamp-workers records still in fleet; RAM guard = fleetPolicy.admit.
+globalArguments:
+  pool: homelab
+  fleetModel: fleet
+  workersModel: swamp-workers
+  nodeModel: keebDev02
+  admissionModel: fleetPolicy
+methods: {}

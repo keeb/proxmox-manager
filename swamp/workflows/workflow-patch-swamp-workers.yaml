@@ -1,0 +1,51 @@
+id: e0620356-b5d7-4fd0-af93-177b74a3d696
+name: patch-swamp-workers
+description: >-
+  Patch the worker pool from inside: a fanOut job runs one lane per connected
+  pool worker — apk upgrade ON the worker (@keeb/swamp/worker-host.patch),
+  then a selfTest that the worker still runs swamp and reaches the fleet with
+  the pool key. Rolled out canary-first: one worker, then the rest; any
+  failed lane stops the rollout. With reboot=true a worker whose kernel
+  changed reboots 60s after its lane finishes and re-dials under the same
+  identity. Parked workers are skipped (they patch on their next run).
+inputs:
+  properties:
+    reboot:
+      type: boolean
+      default: false
+    reachVm:
+      type: string
+      default: gold-image
+      description: A fleet VM every worker must reach over SSH with the pool key
+jobs:
+  - name: patch
+    labels:
+      pool: homelab
+    queueTimeout: 300
+    fanOut:
+      offline: skip
+      rollout:
+        batches: [1, "100%"]
+        maxFailures: 0
+    steps:
+      - name: apk-upgrade
+        task:
+          type: behavior
+          behaviorType: "@keeb/swamp/worker-host"
+          behaviorName: worker-host
+          methodName: patch
+          inputs:
+            reboot: ${{ inputs.reboot }}
+        dependsOn: []
+      - name: selftest
+        task:
+          type: behavior
+          behaviorType: "@keeb/swamp/worker-host"
+          behaviorName: worker-host
+          methodName: selfTest
+          inputs:
+            reachHosts:
+              - ${{ data.latest("fleet", inputs.reachVm).?attributes.?ip.orValue(null) }}
+        dependsOn:
+          - step: apk-upgrade
+            condition: { type: succeeded }

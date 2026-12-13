@@ -1,0 +1,49 @@
+id: 434b4ba9-006e-4b4c-9830-2920c1bfd522
+name: fleet-health
+description: >-
+  Hourly in-guest health of every running VM, done by the worker pool: the
+  controller first makes sure every running VM trusts the pool key
+  (idempotent; covers VMs booted since the last run), then one fleetHealth.probe
+  runs on a pool worker and SSHes into all of them in parallel — pending
+  updates, reboot owed, crashed services, clock skew, disk/mem, node-exporter.
+  Per-VM: data fleetHealth/<vm>; roll-up + markdown table: fleetHealth/summary.
+tags:
+  role: health
+trigger:
+  schedule: "23 * * * *"
+inputs:
+  properties:
+    exclude:
+      type: array
+      items: { type: string }
+      # swampctl: the pool never gets root on the control plane (by design).
+      # remote-desktop: Debian, root login disabled — not pool-managed.
+      default: ["swampctl", "remote-desktop"]
+      description: Fleet VMs not to probe
+garbageCollection: 7d
+jobs:
+  - name: reach
+    description: Controller-side — the pool key onto every running VM (swampctl excluded)
+    steps:
+      - name: authorize-pool-key
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: authorize-pool-key
+        dependsOn: []
+  - name: probe
+    labels:
+      pool: homelab
+    queueTimeout: 600
+    steps:
+      - name: probe
+        task:
+          type: model_method
+          modelIdOrName: fleetHealth
+          methodName: probe
+          inputs:
+            exclude: ${{ inputs.exclude }}
+        dependsOn: []
+    dependsOn:
+      - job: reach
+        condition: { type: completed }
