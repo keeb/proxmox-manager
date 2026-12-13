@@ -1,5 +1,5 @@
 type: '@keeb/monitoring/hub'
-typeVersion: 2026.04.26.1
+typeVersion: 2026.12.13.1
 id: 54cc1c2c-395a-4b76-998e-1de50b934c53
 name: hancockMonitoring
 version: 1
@@ -8,6 +8,8 @@ globalArguments:
   sshHost: '10.0.0.12'
   sshUser: keeb
   targetsDir: /storage/02/linux/docker/prometheus/targets
+  # Prometheus isn't published on :9090; traefik fronts it (fleetPolicy.admit reads peaks here)
+  prometheusUrl: http://prometheus.treehouse.lan
 methods:
   syncTargets:
     arguments:
