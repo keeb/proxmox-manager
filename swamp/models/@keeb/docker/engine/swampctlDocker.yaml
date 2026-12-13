@@ -1,11 +1,14 @@
 type: '@keeb/docker/engine'
 typeVersion: 2026.02.11.2
-id: d028c220-63bd-4c93-b03c-4c22022fa34a
-name: slateDocker
+id: 7c4e1b92-5d3a-4f86-a0e7-2b9c8d61f3a5
+name: swampctlDocker
 version: 1
-tags: {}
+tags:
+  role: control-plane
+# The Discord bot runs beside serve on the control plane: it only talks to
+# serve (swamp-lib over WebSocket), so it shares serve's fate anyway.
 globalArguments:
-  sshHost: '${{ data.latest("fleet", "slate").attributes.?ip.orValue(null) }}'
+  sshHost: '${{ data.latest("fleet", "swampctl").attributes.?ip.orValue(null) }}'
   sshUser: root
 methods:
   build:

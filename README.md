@@ -9,7 +9,7 @@ Everything is a typed behavior, a declarative workflow or a CEL expression over 
 ```
           Discord #clankers               laptop
                  │                          │  swamp … --server wss://swampctl:9090
-         discord-bot (slate)                │
+     discord-bot (on swampctl)              │
          thin client as user:discord-bot    │
                  └────────────┬─────────────┘
                               ▼

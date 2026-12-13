@@ -1,41 +1,41 @@
 id: a6ab5f10-6872-4616-b0d6-e7583213a027
 name: deploy-bot
 description: >-
-  Deploy the Discord bot to slate. The bot is a client of swampctl (swamp
-  serve) through @swamp-club/swamp-lib over serve's WebSocket protocol, so
-  slate gets only bot code, .env and the control-plane CA: no swamp binary,
-  no swamp-club credential, no repo, datastore or vault. bot/state/ (delegated
-  tokens from !link) lives on slate and is never synced over. Every transfer
-  goes through slate-ssh (@keeb/ssh/host); steps on it run in sequence because
+  Deploy the Discord bot onto swampctl, beside serve. The bot is a client of
+  serve through @swamp-club/swamp-lib over its WebSocket protocol, so it gets
+  only bot code, .env and the control-plane CA: no swamp binary, no
+  swamp-club credential. bot/state/ (delegated tokens from !link) lives in
+  /opt/proxmox-manager/bot and is never synced over. Every transfer goes
+  through swampctl-ssh (@keeb/ssh/host); steps on it run in sequence because
   they share its lock.
 jobs:
   - name: main
     steps:
-      - name: lookup-slate
+      - name: lookup-host
         task:
           type: model_method
           modelIdOrName: fleet
           methodName: lookup
           inputs:
-            vmName: slate
+            vmName: swampctl
       - name: sync-bot
-        description: bot/ → slate (keeps the generated .env, CA and the bot's state/)
+        description: bot/ → swampctl (keeps the generated .env, CA and the bot's state/)
         task:
           type: model_method
-          modelIdOrName: slate-ssh
+          modelIdOrName: swampctl-ssh
           methodName: syncDir
           inputs:
             source: ../bot
             dest: /opt/proxmox-manager/bot
             excludes: ["node_modules/", ".swamp/", ".env", "swampctl-ca.pem", "state/"]
         dependsOn:
-          - step: lookup-slate
+          - step: lookup-host
             condition: { type: succeeded }
       - name: write-ca
         description: control-plane CA the bot trusts (DENO_CERT)
         task:
           type: model_method
-          modelIdOrName: slate-ssh
+          modelIdOrName: swampctl-ssh
           methodName: writeFile
           inputs:
             dest: /opt/proxmox-manager/bot/swampctl-ca.pem
@@ -48,7 +48,7 @@ jobs:
         description: .env over stdin (secrets never in argv) — the bot acts on swampctl as user:discord-bot (grants/discord-bot.yaml)
         task:
           type: model_method
-          modelIdOrName: slate-ssh
+          modelIdOrName: swampctl-ssh
           methodName: writeFile
           inputs:
             dest: /opt/proxmox-manager/bot/.env
@@ -67,7 +67,7 @@ jobs:
       - name: build-image
         task:
           type: model_method
-          modelIdOrName: slateDocker
+          modelIdOrName: swampctlDocker
           methodName: build
         dependsOn:
           - step: write-env
@@ -75,7 +75,7 @@ jobs:
       - name: start-bot
         task:
           type: model_method
-          modelIdOrName: slateDocker
+          modelIdOrName: swampctlDocker
           methodName: run
         dependsOn:
           - step: build-image
@@ -87,7 +87,7 @@ jobs:
           methodName: createAnnotation
           inputs:
             tags: '["deploy", "bot"]'
-            text: 'Bot deployed to slate'
+            text: 'Bot deployed to swampctl'
         dependsOn:
           - step: start-bot
             condition: { type: succeeded }

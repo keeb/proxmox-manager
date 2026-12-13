@@ -59,7 +59,7 @@ fighting the laptop for the same locks.
           worker dials │ out (wss+h2)  │ --server          │ --server
             ┌──────────┴─────────┐  ┌──┴───────────────┐  ┌┴───────────────────┐
             │ worker pool        │  │ discord-bot      │  │ laptop             │
-            │ worker-01 (118) …  │  │ (slate, vmid 100)│  │ --server, admin    │
+            │ worker-01 (118) …  │  │ (on swampctl)    │  │ --server, admin    │
             │ pool=homelab,      │  │ thin client as   │  │ token (keeb-v3)    │
             │ vm=<name>          │  │ user:discord-bot │  │                    │
             └────────────────────┘  └──────────────────┘  └────────────────────┘
@@ -80,8 +80,9 @@ fighting the laptop for the same locks.
 - **Workers are repo-less.** A worker VM has a swamp binary, the CA, an
   enrollment token, a server token and a stable `--cache-dir`. Vault reads and
   data writes proxy back to swampctl.
-- **slate runs only the bot.** Stock Alpine crontab; no repo, datastore, vault or
-  SSH keys. The bot container mounts its code and the swamp-club credential.
+- **The bot runs beside serve on swampctl** (since 2026-12-13; the slate VM was deleted).
+  It is a swamp-lib client of serve over WebSocket: no swamp binary, repo,
+  datastore, vault or swamp-club credential; the container mounts only its code.
 
 ---
 

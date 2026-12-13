@@ -87,6 +87,9 @@ command_args="serve --repo-dir ${repoDir} ${args.join(" ")}"
 command_user="root"
 directory="${repoDir}"
 supervisor="supervise-daemon"
+# serve warns below 8192 open files ("may crash under load"); Alpine's
+# default hard limit is 1024
+rc_ulimit="-n 65536"
 respawn_delay=5
 respawn_max=0
 output_log="/var/log/swamp-serve.log"
