@@ -25,7 +25,6 @@ const MAX_LEASE_HOURS = 72;
 // The reaper never plans a stop for these, whatever the servers map says.
 const NEVER_REAP = [
   "swampctl",
-  "slate",
   "tftp-server",
   "gold-image",
   "remote-desktop",
@@ -351,13 +350,15 @@ async function gameServers(
 }
 
 /**
- * Highest guest working set (MemTotal - MemAvailable) Prometheus saw for a VM
- * over `window` — node-exporter targets carry instance=<vm>. null when there
- * is no hub record, no series, or Prometheus doesn't answer.
+ * Highest memory use Prometheus saw for a VM over `window`: pve-exporter's
+ * pve_memory_usage_bytes{id="qemu/<vmid>"} (job pve), else the guest's
+ * MemTotal - MemAvailable (node-exporter, instance=<vm>). null when there is
+ * no hub record, no series, or Prometheus doesn't answer.
  */
 async function observedPeak(
   ctx: Ctx,
   vmName: string,
+  vmid: number,
   window: string,
 ): Promise<number | null> {
   const hub = (await ctx.readModelData("hancockMonitoring", "hub"))[0]
@@ -365,7 +366,12 @@ async function observedPeak(
   if (!hub?.prometheusUrl || !/^[A-Za-z0-9_.-]+$/.test(vmName) || !/^\d+[smhdw]$/.test(window)) {
     return null;
   }
-  const q = `max(max_over_time((node_memory_MemTotal_bytes{instance=~"${vmName}(:9100)?"} - node_memory_MemAvailable_bytes{instance=~"${vmName}(:9100)?"})[${window}:5m]))`;
+  // the hypervisor's view first (pve-exporter, every VM, what the host pays),
+  // then the guest's own working set (node-exporter) where only that exists
+  // `> 0` drops the zeros pve-exporter reports while a VM is stopped, so a VM
+  // with no real pve history yet falls through to its node-exporter history
+  const q = `max(max_over_time((pve_memory_usage_bytes{id="qemu/${vmid}"} > 0)[${window}:5m]))` +
+    ` or max(max_over_time((node_memory_MemTotal_bytes{instance=~"${vmName}(:9100)?"} - node_memory_MemAvailable_bytes{instance=~"${vmName}(:9100)?"})[${window}:5m]))`;
   try {
     const res = await fetch(
       `${hub.prometheusUrl}/api/v1/query?query=${encodeURIComponent(q)}`,
@@ -872,7 +878,7 @@ export const model = {
 
         // expected working set: what this VM has actually used, else a fraction of maxmem
         const peak = vm && args.memoryMiB === undefined
-          ? await observedPeak(ctx, args.vmName, args.peakWindow)
+          ? await observedPeak(ctx, args.vmName, vm.vmid, args.peakWindow)
           : null;
         const need = peak !== null
           ? Math.min(peak, maxmem || peak)
@@ -1052,8 +1058,7 @@ export const model = {
       arguments: z.object({
         infra: z.array(z.string()).default([
           "swampctl",
-          "slate",
-          "tftp-server",
+                  "tftp-server",
           "gold-image",
           "remote-desktop",
         ]).describe("VMs managed outside game/worker/sandbox definitions"),

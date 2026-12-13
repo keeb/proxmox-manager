@@ -1,0 +1,63 @@
+id: 9a4c2e71-3d58-4b16-8f07-c6e1b2a5d934
+name: setup-pve-exporter
+description: >-
+  Proxmox-side metrics for every VM, with no per-VM registration: mint the read-only API
+  token (keebDev02.ensureApiToken → root@pam!prometheus, PVEAuditor on /, secret in
+  the vault) → run prometheus-pve-exporter on hancock (pveExporter.run, :9221) →
+  add the `pve` scrape job to hancock's prometheus.yml (hancockMonitoring.ensureScrapeJob,
+  promtool-checked, reload). Idempotent; rotate the token with --input rotate=true.
+tags:
+  role: monitoring
+inputs:
+  properties:
+    rotate:
+      type: boolean
+      default: false
+jobs:
+  - name: setup
+    steps:
+      - name: token
+        task:
+          type: model_method
+          modelIdOrName: keebDev02
+          methodName: ensureApiToken
+          inputs:
+            name: prometheus
+            role: PVEAuditor
+            path: /
+            rotate: ${{ inputs.rotate }}
+      - name: exporter
+        task:
+          type: model_method
+          modelIdOrName: pveExporter
+          methodName: run
+        dependsOn:
+          - step: token
+            condition: { type: succeeded }
+      - name: scrape-job
+        task:
+          type: model_method
+          modelIdOrName: hancockMonitoring
+          methodName: ensureScrapeJob
+          inputs:
+            jobName: pve
+            block: |
+              - job_name: pve
+                metrics_path: /pve
+                scrape_interval: 30s
+                params:
+                  module: [default]
+                  cluster: ['1']
+                  node: ['1']
+                static_configs:
+                - targets: ['10.0.0.4']
+                relabel_configs:
+                - source_labels: [__address__]
+                  target_label: __param_target
+                - target_label: instance
+                  replacement: keeb-dev-02
+                - target_label: __address__
+                  replacement: 10.0.0.12:9221
+        dependsOn:
+          - step: exporter
+            condition: { type: succeeded }

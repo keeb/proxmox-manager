@@ -1,0 +1,30 @@
+type: '@keeb/docker/engine'
+typeVersion: 2026.02.11.2
+id: 5d1e8a3c-7b42-4f96-a0c5-2e9b6d8f1a73
+name: pveExporter
+version: 1
+tags:
+  role: monitoring
+# prometheus-pve-exporter on hancock: Prometheus scrapes it with target=keeb-dev-02,
+# and every VM appears automatically (pve_* metrics per qemu/<vmid>), with no
+# per-VM registration and nothing inside the guests. Auth: read-only API token
+# root@pam!prometheus (PVEAuditor), minted by keebDev02.ensureApiToken.
+# Deployed by the setup-pve-exporter workflow.
+globalArguments:
+  sshHost: 10.0.0.12
+  sshUser: keeb
+methods:
+  run:
+    arguments:
+      containerName: pve-exporter
+      imageTag: prompve/prometheus-pve-exporter:latest
+      restart: unless-stopped
+      ports: ["9221:9221"]
+      env: >-
+        ${{ '{"PVE_USER":"root@pam","PVE_TOKEN_NAME":"prometheus","PVE_TOKEN_VALUE":"' + data.latest("keebDev02", "token-prometheus").attributes.secret + '","PVE_VERIFY_SSL":"false"}' }}
+  stop:
+    arguments:
+      containerName: pve-exporter
+  inspect:
+    arguments:
+      containerName: pve-exporter

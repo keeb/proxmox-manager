@@ -1,5 +1,5 @@
 type: "@keeb/proxmox/node"
-typeVersion: 2026.05.26.1
+typeVersion: 2026.12.13.1
 id: 410be48e-9adf-4bf1-ac5f-440e9cb14332
 name: keebDev02
 version: 1

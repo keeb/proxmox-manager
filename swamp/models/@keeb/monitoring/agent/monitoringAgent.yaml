@@ -1,5 +1,5 @@
 type: '@keeb/monitoring/agent'
-typeVersion: 2026.02.17.1
+typeVersion: 2026.12.13.1
 id: 4e6460fe-7852-4219-8bb0-1640d351a47c
 name: monitoringAgent
 version: 1
