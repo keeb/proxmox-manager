@@ -95,7 +95,31 @@ const SERVER_STEP = /^collect-(.+)$/;
 const GAME_LABEL: Record<string, string> = {
   "@keeb/minecraft/server": "Minecraft",
   "@keeb/terraria/server": "Terraria",
+  "@keeb/docker-game/server": "Docker",
 };
+
+/** Host RAM from the latest keebDev02/status record (refreshed by every admission check). */
+async function hostMemory(
+  ctx: ReportContext,
+): Promise<{ total: number; used: number; at: string } | null> {
+  const def = await ctx.definitionRepository.findByNameGlobal("keebDev02")
+    .catch(() => null);
+  if (!def) return null;
+  const raw = await ctx.dataRepository.getContent(
+    String(def.type),
+    String(def.definition.id),
+    "status",
+  ).catch(() => null);
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(dec.decode(raw));
+    return typeof s.memoryTotal === "number"
+      ? { total: s.memoryTotal, used: s.memoryUsed ?? s.memoryTotal - s.memoryFree, at: String(s.timestamp ?? "") }
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export const report = {
   name: "@keeb/fleet-report",
@@ -155,6 +179,18 @@ export const report = {
     const stopped = vms.filter((v) => v.status !== "running");
     const memRun = running.reduce((n, v) => n + gb(v.maxmem as number), 0);
     const memStop = stopped.reduce((n, v) => n + gb(v.maxmem as number), 0);
+    // oversubscription: maxmem committed to running VMs vs. host RAM
+    const host = await hostMemory(ctx);
+    const committedBytes = running.reduce((n, v) => n + Number(v.maxmem ?? 0), 0);
+    const memory = host
+      ? {
+        hostGb: gb(host.total),
+        usedGb: gb(host.used),
+        committedGb: gb(committedBytes),
+        ratio: Math.round((committedBytes / host.total) * 100) / 100,
+        usedAt: host.at,
+      }
+      : null;
 
     const row = (v: Row) =>
       `| ${
@@ -224,6 +260,11 @@ export const report = {
       `- **Active memory:** ${memRun}GB`,
       `- **Idle memory:** ${memStop}GB`,
       `- **Total provisioned:** ${memRun + memStop}GB`,
+      ...(memory
+        ? [
+          `- **Oversubscription:** ${memory.committedGb}GB committed to running VMs on a ${memory.hostGb}GB host = **${memory.ratio}x** · ${memory.usedGb}GB actually in use (as of ${memory.usedAt.slice(0, 16).replace("T", " ")} UTC)`,
+        ]
+        : []),
       ``,
       `## Game Server Telemetry`,
       ``,
@@ -240,6 +281,7 @@ export const report = {
         stopped: stopped.map((v) => v.vmName),
         memoryRunningGb: memRun,
         memoryStoppedGb: memStop,
+        memory,
         games,
         steps: steps.map((s) => ({
           step: s.stepName,
