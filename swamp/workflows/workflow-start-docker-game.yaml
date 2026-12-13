@@ -48,6 +48,21 @@ jobs:
         dependsOn:
           - step: admit
             condition: { type: succeeded }
+      - name: monitoring
+        description: >-
+          Idempotent setup-monitoring (node-exporter + promtail + textfile collector) and an
+          immediate fleet.json refresh, so the VM is scraped from boot, not from the next
+          metrics tick. Runs beside the game start; never blocks it.
+        allowFailure: true
+        task:
+          type: workflow
+          workflowIdOrName: setup-monitoring
+          inputs:
+            vmName: ${{ inputs.vmName }}
+            gameMetrics: true
+        dependsOn:
+          - step: ensure-vm-running
+            condition: { type: succeeded }
       - name: start-container
         task:
           type: model_method
